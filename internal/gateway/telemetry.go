@@ -316,7 +316,7 @@ func (h *Hub) feedback(w http.ResponseWriter, r *http.Request) {
 			telemetryError(w, platform.ErrInvalidJSON)
 			return
 		}
-		data, err = feedback.List(ctx, h.reader, p.ID, q)
+		data, err = feedback.List(ctx, h.reader, p.ID, q, h.now())
 	case strings.HasSuffix(r.URL.Path, "/history"):
 		data, err = feedback.History(ctx, h.reader, p.ID, id)
 	default:

@@ -105,13 +105,24 @@ type DirectoryUser struct {
 	Devices        []UserDevice `json:"devices"`
 }
 
+type DepartmentCoverage struct {
+	DepartmentID string `json:"departmentId"`
+	Name         string `json:"name"`
+	Status       string `json:"status"`
+	DesktopOnly  int    `json:"desktopOnly"`
+	Both         int    `json:"both"`
+	MobileOnly   int    `json:"mobileOnly"`
+	NoProfile    int    `json:"noProfile"`
+}
+
 type DirectorySummary struct {
-	TotalUsers          int `json:"totalUsers"`
-	BoundUsers          int `json:"boundUsers"`
-	MatchedDevices      int `json:"matchedDevices"`
-	UsersWithoutProfile int `json:"usersWithoutProfile"`
-	UnboundDevices      int `json:"unboundDevices"`
-	UnmatchedBindings   int `json:"unmatchedBindings"`
+	Coverage            []DepartmentCoverage `json:"coverage"`
+	TotalUsers          int                  `json:"totalUsers"`
+	BoundUsers          int                  `json:"boundUsers"`
+	MatchedDevices      int                  `json:"matchedDevices"`
+	UsersWithoutProfile int                  `json:"usersWithoutProfile"`
+	UnboundDevices      int                  `json:"unboundDevices"`
+	UnmatchedBindings   int                  `json:"unmatchedBindings"`
 }
 
 type DirectoryPage struct {
@@ -335,7 +346,10 @@ func QueryUsers(ctx context.Context, db *sql.DB, dq DirectoryQuery, now time.Tim
 
 	cte := "WITH RECURSIVE " + strings.Join(ctes, ", ") + " "
 
-	userWhere := " FROM org_user u JOIN org_department d ON d.id=u.department_id LEFT JOIN (SELECT user_id, count(*) AS cnt, max(last_seen) AS latest FROM matched_devices GROUP BY user_id) md ON md.user_id=u.id WHERE 1=1"
+	userWhere := ` FROM org_user u JOIN org_department d ON d.id=u.department_id
+ LEFT JOIN (SELECT user_id, count(*) AS cnt, max(last_seen) AS latest,
+ max(os IN ('ios','android')) AS mobile, max(os NOT IN ('ios','android')) AS desktop
+ FROM matched_devices GROUP BY user_id) md ON md.user_id=u.id WHERE 1=1`
 	var userArgs []any
 	if dq.DepartmentID != "" {
 		userWhere += " AND u.department_id IN (SELECT id FROM dept_scope)"
@@ -356,13 +370,34 @@ func QueryUsers(ctx context.Context, db *sql.DB, dq DirectoryQuery, now time.Tim
 
 	allArgs := append(append([]any(nil), baseArgs...), userArgs...)
 	page := DirectoryPage{Items: []DirectoryUser{}, Page: dq.Page, PageSize: dq.PageSize}
-	if err = tx.QueryRowContext(ctx, cte+`SELECT count(*),
- count(*) FILTER (WHERE coalesce(md.cnt,0)>0),
- coalesce(sum(coalesce(md.cnt,0)),0),
- count(*) FILTER (WHERE coalesce(md.cnt,0)=0)`+userWhere, allArgs...).
-		Scan(&page.Total, &page.Summary.BoundUsers, &page.Summary.MatchedDevices, &page.Summary.UsersWithoutProfile); err != nil {
+	// Each member belongs to one direct department, even in a subtree query.
+	// Group after reducing all matching installations to one row per member.
+	coverage, err := tx.QueryContext(ctx, cte+`SELECT d.id, d.name, u.status,
+ count(*) FILTER (WHERE md.desktop AND NOT md.mobile),
+ count(*) FILTER (WHERE md.desktop AND md.mobile),
+ count(*) FILTER (WHERE md.mobile AND NOT md.desktop),
+ count(*) FILTER (WHERE md.cnt IS NULL), coalesce(sum(md.cnt),0)`+userWhere+
+		" GROUP BY d.id, u.status ORDER BY count(*) DESC,d.id,u.status", allArgs...)
+	if err != nil {
 		return DirectoryPage{}, err
 	}
+	defer coverage.Close()
+	page.Summary.Coverage = []DepartmentCoverage{}
+	for coverage.Next() {
+		var c DepartmentCoverage
+		var devices int
+		if err = coverage.Scan(&c.DepartmentID, &c.Name, &c.Status, &c.DesktopOnly, &c.Both, &c.MobileOnly, &c.NoProfile, &devices); err != nil {
+			return DirectoryPage{}, err
+		}
+		page.Summary.Coverage = append(page.Summary.Coverage, c)
+		page.Summary.BoundUsers += c.DesktopOnly + c.Both + c.MobileOnly
+		page.Summary.UsersWithoutProfile += c.NoProfile
+		page.Summary.MatchedDevices += devices
+	}
+	if err = coverage.Err(); err != nil {
+		return DirectoryPage{}, err
+	}
+	page.Total = page.Summary.BoundUsers + page.Summary.UsersWithoutProfile
 	page.Summary.TotalUsers = page.Total
 
 	// Coverage counts across matching profiles in scope (unbound + unmatched bindings).

@@ -132,22 +132,39 @@ type Item struct {
 	Version  string `json:"version,omitempty"`
 	OS       string `json:"os,omitempty"`
 }
-type Page struct {
-	Items []Item `json:"items"`
-	Total int    `json:"total"`
+type PendingBucket struct {
+	Category string `json:"category"`
+	Age      int    `json:"age"`
+	Count    int    `json:"count"`
 }
 
-func List(ctx context.Context, db *sql.DB, project string, q url.Values) (Page, error) {
-	page := Page{Items: []Item{}}
+type Page struct {
+	Items   []Item          `json:"items"`
+	Total   int             `json:"total"`
+	Pending []PendingBucket `json:"pending"`
+}
+
+func List(ctx context.Context, db *sql.DB, project string, q url.Values, now time.Time) (Page, error) {
+	page := Page{Items: []Item{}, Pending: []PendingBucket{}}
 	args := []any{project}
 	where := " FROM feedback WHERE project_id=?"
 	offset := 0
+	var category string
+	var age int
 	for k, values := range q {
 		if len(values) != 1 || len(values[0]) > 64 {
 			return page, platform.ErrInvalidJSON
 		}
 		v := values[0]
 		switch k {
+		case "pending":
+			cat, bucket, ok := strings.Cut(v, ":")
+			if !ok || !slices.Contains(categories, cat) || len(bucket) != 1 || bucket[0] < '0' || bucket[0] > '3' ||
+				(q.Get("status") != "" && q.Get("status") != "open") || (q.Get("category") != "" && q.Get("category") != cat) {
+				return page, platform.ErrInvalidJSON
+			}
+			category, age = cat, int(bucket[0]-'0')
+			continue
 		case "account":
 			where += " AND (instr(lower(account_subject),lower(?))>0 OR instr(lower(account_name),lower(?))>0)"
 			args = append(args, v)
@@ -175,11 +192,41 @@ func List(ctx context.Context, db *sql.DB, project string, q url.Values) (Page, 
 		return page, err
 	}
 	defer tx.Rollback()
+	// Keep the whole matrix visible while drilling into one cell. Use the same
+	// instant and half-open intervals for both the matrix and the ticket list.
+	const bucketSQL = "CASE WHEN created_at > ? THEN 0 WHEN created_at > ? THEN 1 WHEN created_at > ? THEN 2 ELSE 3 END"
+	limits := []any{now.Add(-24 * time.Hour).UnixMilli(), now.Add(-72 * time.Hour).UnixMilli(), now.Add(-168 * time.Hour).UnixMilli()}
+	order := " ORDER BY created_at DESC,id"
+	if q.Get("status") == "" || q.Get("status") == "open" {
+		buckets, err := tx.QueryContext(ctx, "SELECT category,"+bucketSQL+",count(*)"+where+
+			" AND status='open' GROUP BY 1,2 ORDER BY 1,2", append(limits, args...)...)
+		if err != nil {
+			return page, err
+		}
+		defer buckets.Close()
+		for buckets.Next() {
+			var b PendingBucket
+			if err = buckets.Scan(&b.Category, &b.Age, &b.Count); err != nil {
+				return page, err
+			}
+			page.Pending = append(page.Pending, b)
+		}
+		if err = buckets.Err(); err != nil {
+			return page, err
+		}
+	}
+	if category != "" {
+		where += " AND status='open' AND category=? AND " + bucketSQL + "=?"
+		args = append(args, category)
+		args = append(args, limits...)
+		args = append(args, age)
+		order = " ORDER BY created_at,id"
+	}
 	if err = tx.QueryRow("SELECT count(*)"+where, args...).Scan(&page.Total); err != nil {
 		return page, err
 	}
 	rows, err := tx.Query(`SELECT id,created_at,category,status,substr(content,1,120),
- coalesce(json_extract(context,'$.version'),''),coalesce(json_extract(context,'$.os'),'')`+where+" ORDER BY created_at DESC,id LIMIT 20 OFFSET ?", append(args, offset)...)
+ coalesce(json_extract(context,'$.version'),''),coalesce(json_extract(context,'$.os'),'')`+where+order+" LIMIT 20 OFFSET ?", append(args, offset)...)
 	if err != nil {
 		return page, err
 	}

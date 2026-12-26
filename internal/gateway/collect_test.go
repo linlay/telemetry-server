@@ -242,7 +242,7 @@ func TestFixedClientSSO(t *testing.T) {
 	}
 
 	for query, want := range map[string]int{"A": 1, "new": 1, "missing": 0} {
-		matches, err := feedback.List(t.Context(), h.reader, p.ID, url.Values{"account": {query}, "page": {"1"}})
+		matches, err := feedback.List(t.Context(), h.reader, p.ID, url.Values{"account": {query}, "page": {"1"}}, h.now())
 		if err != nil || matches.Total != want || len(matches.Items) != want {
 			t.Fatal(query, matches, err)
 		}

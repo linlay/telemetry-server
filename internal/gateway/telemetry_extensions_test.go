@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/linlay/error-hub-server/internal/modules/feedback"
 	"github.com/linlay/error-hub-server/internal/modules/org"
 	"github.com/linlay/error-hub-server/internal/modules/profile"
 )
@@ -84,6 +85,54 @@ func mintSSOToken(t *testing.T, key *rsa.PrivateKey, now time.Time, sub, name st
 		t.Fatal(err)
 	}
 	return signed
+}
+
+func TestFeedbackWaitBuckets(t *testing.T) {
+	f, _ := newSSOEnv(t)
+	for i := 0; i < 26; i++ {
+		hours := []int{0, 24, 72, 168, 192}
+		created := f.now.Add(-time.Duration(hours[min(i, 4)]) * time.Hour)
+		status, project := "open", "desktop"
+		if i == 24 {
+			status = "closed"
+		}
+		if i == 25 {
+			project = "mobile"
+		}
+		if _, err := f.hub.db.Exec(`INSERT INTO feedback(project_id,id,created_at,category,content,contact,status,account_issuer,account_subject,account_name)
+ VALUES(?,?,?,'bug','sample','',?,'','','')`, project, fmt.Sprintf("%032x", i), created.UnixMilli(), status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(query string) feedback.Page {
+		t.Helper()
+		raw := checkDesktopResponse(t, f.request("GET", "/admin/feedback?"+query, "", "admin"), 200)
+		var page feedback.Page
+		if err := json.Unmarshal([]byte(raw), &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	for _, query := range []string{"page=2", "status=open&pending=bug:3"} {
+		page := get(query)
+		if len(page.Pending) != 4 {
+			t.Fatal(page.Pending)
+		}
+		for age, want := range []int{1, 1, 1, 21} {
+			if page.Pending[age] != (feedback.PendingBucket{Category: "bug", Age: age, Count: want}) {
+				t.Fatal(page.Pending)
+			}
+		}
+	}
+	page := get("pending=bug:3")
+	if page.Total != 21 || len(page.Items) != 20 || page.Items[0].Created != f.now.Add(-192*time.Hour).UnixMilli() ||
+		get("pending=bug:3&page=2").Items[0].Created != f.now.Add(-168*time.Hour).UnixMilli() ||
+		len(get("status=closed").Pending) != 0 || len(get("category=feature").Pending) != 0 {
+		t.Fatal(page)
+	}
+	for _, q := range []string{"pending=bug:4", "pending=bug:", "pending=bug:3&status=planned", "pending=bug:2&category=feature"} {
+		checkDesktopResponse(t, f.request("GET", "/admin/feedback?"+q, "", "admin"), 400)
+	}
 }
 
 func TestDevicesInventoryP0(t *testing.T) {
@@ -596,6 +645,52 @@ func TestOrganizationAndDepartmentHeatmapP1P2(t *testing.T) {
 	_ = json.Unmarshal([]byte(d11Raw), &d11Page)
 	if d11Page.Total != 2 {
 		t.Fatalf("expected 2 devices in D11, got %d", d11Page.Total)
+	}
+
+	// Two desktop profiles plus one mobile profile still count as one member.
+	for i, subject := range []string{"emp-01", "emp-04"} {
+		tok := mintSSOToken(t, key, t0, subject, "Test")
+		headers := func(r *http.Request) {
+			r.Header.Set("X-Project-ID", "mobile")
+			r.Header.Set("X-Device-ID", fmt.Sprintf("%032x", 90+i))
+		}
+		checkDesktopResponse(t, f.request("POST", "/api/v1/profile", `{"deploymentMode":"mobile","channel":"beta","version":"0.6.2","os":"android","osVersion":"15","arch":"unknown"}`, "", headers), 204)
+		checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", `{"consent":true}`, "", func(r *http.Request) {
+			headers(r)
+			r.Header.Set("Authorization", "Bearer "+tok)
+		}), 200)
+	}
+	for _, test := range []struct {
+		query                                          string
+		total, devices, desktop, both, mobile, missing int
+	}{
+		{"scope=all&pageSize=1&page=2", 4, 4, 0, 1, 1, 2},
+		{"scope=all&departmentId=D10", 2, 3, 0, 1, 0, 1},
+		{"scope=all&hasProfile=no", 2, 0, 0, 0, 0, 2},
+		{"os=win32", 1, 2, 1, 0, 0, 0},
+	} {
+		raw := checkDesktopResponse(t, f.request("GET", "/admin/org/users?"+test.query, "", "admin", func(r *http.Request) {
+			if strings.Contains(test.query, "scope=all") {
+				r.Header.Del("X-Project-ID")
+			}
+		}), 200)
+		var p org.DirectoryPage
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			t.Fatal(err)
+		}
+		var desktop, both, mobile, missing int
+		for _, row := range p.Summary.Coverage {
+			desktop += row.DesktopOnly
+			both += row.Both
+			mobile += row.MobileOnly
+			missing += row.NoProfile
+			if row.Status != "active" || (row.Both > 0 && row.DepartmentID != "D11") {
+				t.Fatal(row)
+			}
+		}
+		if desktop != test.desktop || both != test.both || mobile != test.mobile || missing != test.missing || p.Total != test.total || p.Summary.MatchedDevices != test.devices {
+			t.Fatalf("%s: %+v", test.query, p.Summary)
+		}
 	}
 
 	// 6. Org usage P2: same user on 2 devices on 2026-12-18 uses work-panel 3 and 5 times -> 8 uses, 1 user, 1 active day.
