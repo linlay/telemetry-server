@@ -64,6 +64,7 @@ type DeviceSummary struct {
 	Systems         []Bin `json:"systems"`
 	OSVersions      []Bin `json:"osVersions"`
 	DesktopVersions []Bin `json:"desktopVersions"`
+	DesktopByOS     []Bin `json:"desktopByOS"`
 	Versions        []Bin `json:"versions"`
 	Architectures   []Bin `json:"architectures"`
 	BoundUsers      *int  `json:"boundUsers,omitempty"`
@@ -414,6 +415,19 @@ func QueryDevices(ctx context.Context, db *sql.DB, dq DeviceQuery, now time.Time
 		if err != nil {
 			return DevicePage{}, err
 		}
+	}
+
+	// A shared version palette keeps segments comparable across systems. Keep
+	// the unreported version separate, and fold the tail rather than dropping it.
+	page.Summary.DesktopByOS, err = bins(ctx, tx, `WITH by_os(os,v,n) AS (`+
+		cte+"SELECT cp.os,"+DesktopVersionExpr+",count(*)"+from+` GROUP BY 1,2
+	), top_versions AS (
+		SELECT v FROM by_os WHERE v<>'' GROUP BY v ORDER BY sum(n) DESC,v LIMIT 5
+	)
+	SELECT os, CASE WHEN v='' OR v IN (SELECT v FROM top_versions) THEN v ELSE 'other' END AS bucket, sum(n)
+	FROM by_os GROUP BY os,bucket ORDER BY os,3 DESC,bucket`, args...)
+	if err != nil {
+		return DevicePage{}, err
 	}
 
 	// Unfiltered scope facets so long-tail versions & builds are always discoverable.

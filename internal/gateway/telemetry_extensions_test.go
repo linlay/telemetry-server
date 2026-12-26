@@ -183,6 +183,17 @@ func TestDevicesInventoryP0(t *testing.T) {
 	if allPage.Total != 26 || len(allPage.Items) != 26 {
 		t.Fatalf("expected 26 total devices, got %d / %d", allPage.Total, len(allPage.Items))
 	}
+	wantBins := map[string]int{"win32/0.6.2": 24, "darwin/0.5.9": 1, "android/": 1}
+	for _, bin := range allPage.Summary.DesktopByOS {
+		key := bin.Key + "/" + bin.Value
+		if wantBins[key] != bin.Devices {
+			t.Fatalf("unexpected Desktop distribution: %+v", bin)
+		}
+		delete(wantBins, key)
+	}
+	if len(wantBins) != 0 {
+		t.Fatalf("missing Desktop bins: %v", wantBins)
+	}
 	// Never expose full 64-char sha256 digest!
 	for _, it := range allPage.Items {
 		if len(it.InstallationID) != 12 {
@@ -215,6 +226,12 @@ func TestDevicesInventoryP0(t *testing.T) {
 	}
 	if p1.Summary.Total != 23 || p2.Summary.Total != 23 {
 		t.Fatalf("summary changed across pages: %+v vs %+v", p1.Summary, p2.Summary)
+	}
+	for _, page := range []profile.DevicePage{p1, p2} {
+		bins := page.Summary.DesktopByOS
+		if len(bins) != 1 || bins[0] != (profile.Bin{Key: "win32", Value: "0.6.2", Devices: 23}) {
+			t.Fatalf("expected 23 matching installations across all pages: %+v", bins)
+		}
 	}
 
 	// App version vs Desktop component version filtering.
@@ -268,6 +285,15 @@ func TestDevicesInventoryP0(t *testing.T) {
 	}
 	// Read-only member: sees desktop devices, hardware identifying fields stripped, no org fields.
 	readerRaw := checkDesktopResponse(t, f.request("GET", "/admin/profiles/devices?pageSize=50", "", "reader"), 200)
+	var readerPage profile.DevicePage
+	if err := json.Unmarshal([]byte(readerRaw), &readerPage); err != nil || len(readerPage.Summary.DesktopByOS) != 2 {
+		t.Fatalf("unexpected reader bins: %+v, %v", readerPage.Summary.DesktopByOS, err)
+	}
+	for _, bin := range readerPage.Summary.DesktopByOS {
+		if bin.Key == "android" {
+			t.Fatal("mobile installation counted in desktop chart")
+		}
+	}
 	if strings.Contains(readerRaw, "Dell") || strings.Contains(readerRaw, "XPS 15") || strings.Contains(readerRaw, "boundUsers") {
 		t.Fatalf("identifying hardware or org data leaked to reader: %s", readerRaw)
 	}
@@ -284,6 +310,35 @@ func TestDevicesInventoryP0(t *testing.T) {
 	}), 200)), &pausedPage)
 	if pausedPage.Total != 1 {
 		t.Fatalf("paused project should remain queryable, got %+v", pausedPage)
+	}
+
+	// More versions than the chart palette can display. The long tail and
+	// unreported versions must remain distinct, and all system totals must match.
+	for i := 0; i < 8; i++ {
+		sendProfile("desktop", fmt.Sprintf("cd%030x", i), map[string]any{
+			"deploymentMode": "desktop_bundled", "channel": "stable", "version": fmt.Sprintf("1.0.%d", i),
+			"os": "linux", "osVersion": "6.11.0", "arch": "x64",
+		}, baseTime)
+	}
+	raw := checkDesktopResponse(t, f.request("GET", "/admin/profiles/devices?scope=all", "", "admin", func(r *http.Request) {
+		r.Header.Del("X-Project-ID")
+	}), 200)
+	var chart profile.DevicePage
+	if err := json.Unmarshal([]byte(raw), &chart); err != nil {
+		t.Fatal(err)
+	}
+	totals, buckets := map[string]int{}, map[string]int{}
+	for _, b := range chart.Summary.DesktopByOS {
+		totals[b.Key] += b.Devices
+		buckets[b.Value] += b.Devices
+	}
+	if len(buckets) != 7 || buckets["other"] != 5 || buckets[""] != 1 {
+		t.Fatalf("unexpected rollup: %v", buckets)
+	}
+	for _, system := range chart.Summary.Systems {
+		if totals[system.Key] != system.Devices {
+			t.Fatalf("incorrect total for %s: %v", system.Key, totals)
+		}
 	}
 }
 
