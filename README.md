@@ -36,7 +36,7 @@ make build
 
 1. 打开 [本机管理台](http://127.0.0.1:8188/)，账号为 `admin`。首次启动会在 `data/initial-password.txt` 写入随机密码，权限为 0600。仅在本机查看，改密后请移除该文件。改密会注销该账号的全部会话。
 2. 打开“项目管理”。默认有 `desktop`、`webclient`、`platform`、`mobile` 四个客户端项目，开发和生产使用不同的 Telemetry 实例。
-3. 在“接入说明”中查看上报地址和请求示例。Desktop 统一发送前三个项目的异常，参见 [Desktop 接入](plans/02-api.md#desktop-接入)。独立后端可另外创建 `service` 项目，将仅显示一次的令牌保存在服务端。
+3. 在“接入说明”中查看各接口的地址和请求示例。[Desktop 接入](plans/02-api.md#desktop-接入)只需在环境包的 `desktop-init.json` 中填写一个 `telemetry.baseUrl`，用 `telemetry.features` 选择能力。开启 `error` 后 Desktop 统一发送前三个项目的异常。独立后端可另外创建 `service` 项目，将仅显示一次的令牌保存在服务端。
 4. 上报后点击“查看异常”，在详情里查看样本、调用位置和状态变化。需要分发查看权限时，可为成员创建限定在单个项目的只读账号。
 
 [管理台预览](plans/preview.png) · [手机预览](plans/preview-mobile.png) · [工具链](plans/preview-toolchains.png) · [反馈详情](plans/preview-feedback.png) · [使用洞察](plans/preview-usage.png) · [灰度模拟](plans/preview-rollout.png) · [架构与迁移记录](plans/01-architecture.md) · [上报和管理 API](plans/02-api.md)

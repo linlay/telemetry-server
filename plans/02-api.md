@@ -29,25 +29,34 @@
 
 ## Desktop 接入
 
-Desktop 和 Mobile 分别使用品牌环境包。下列域名仅供示例，生产构建应分别指定可信目标。
+在 Desktop 品牌环境包的 `desktop-init.json` 中配置 `telemetry`。每个环境只填一个 HTTPS 基址，路径固定为 `/api/v1/`，保留末尾斜杠。将示例域名换成该环境的 Telemetry 域名。开发与生产使用各自的部署。
 
 ```json
 {
-  "brandId": "example",
-  "environmentId": "example",
-  "report": {
-    "device": {"baseUrl": "https://profile.example.test/api/v1/"},
-    "feedback": {"baseUrl": "https://feedback.example.test/api/v1/"},
-    "error": {"baseUrl": "https://errors.example.test/api/v1/"},
-    "usage": {"baseUrl": "https://usage.example.test/api/v1/"},
-    "rollout": {"baseUrl": "https://rollout.example.test/api/v1/"}
+  "telemetry": {
+    "baseUrl": "https://telemetry.example.test/api/v1/",
+    "features": ["device", "error", "usage", "feedback", "rollout"]
   }
 }
 ```
 
-分别追加 profile、feedback、events、usage、rollout。缺项关闭，空或缺失的 report 全关。构建和运行时核对品牌、环境和各自的 HTTPS 地址。两个品牌独立部署。异常自动启用，画像与使用统计独立授权，默认关闭，撤回时清除对应待发数据。
+`features` 列出环境允许的能力。只收异常和反馈时填写 `["error", "feedback"]`。未列出的能力关闭。省略整个 `telemetry` 或设置 `"features": []` 可全部关闭。Desktop 按下表将相对路径追加到基址，服务端沿用现有 API。
 
-Desktop 主进程负责 desktop、webclient 和 platform。三来源共用 SHA-256("telemetry" + 品牌 + deviceId) 的前 32 位小写十六进制字符。Mobile 独立生成并持久化随机安装标识。异常加密队列最多 50 条、24 小时，切换目标清空队列。入队时匿名的事件始终匿名。任务归属明确且发送时账号一致才读取当前登录凭据，退出或换号后原事件按安装标识匿名发送。
+| 能力 | POST 相对路径 | 发送条件 |
+| --- | --- | --- |
+| `device` | `profile`、`org/binding` | 用户授权后发送画像。仅在用户同意关联且登录凭证有效时单独请求组织绑定 |
+| `error` | `events` | Desktop 主进程自动投递 desktop、webclient、platform 三个项目的异常 |
+| `usage` | `usage` | 用户授权后汇总使用情况，仅提交已结束的 UTC 日 |
+| `feedback` | `feedback` | 用户主动提交，附带环境快照需另行确认 |
+| `rollout` | `rollout` | 构建已预置验签公钥时，检查更新可请求灰度决策 |
+
+**迁移旧环境包**　删除顶层 `report`，在 `telemetry` 中填写基址和能力列表。旧字段、新旧并存、非法基址、未知或重复能力都会导致打包失败。重新打包环境并用新包构建 Desktop，再通过安装、升级或导入环境包应用配置。构建时固定可信基址和允许的能力，运行时只能缩小范围。仅修改本机配置无法更换投递目标。
+
+**核对网关**　一个域名即可提供全部五项能力。使用组织绑定时，除五个主接口外，反向代理还需转发同域的 `POST /api/v1/org/binding`，保留原始 Host 和 Authorization。健康检查 `GET /healthz` 仅验证服务和数据库连通性。若画像可达而绑定返回 HTML 403，先核对网关的路径和方法限制。若返回 JSON 错误 `Host not allowed`，核对 `TELEMETRY_ALLOWED_HOSTS`。
+
+**用户授权与数据隔离**　画像和使用统计分别授权，默认关闭，撤回时清除对应待发数据。更换基址后需要重新授权，旧目标的队列和灰度决策不能带到新目标。排查启动后看不到设备的问题时，先检查启动日志中的实际基址和 `device` 状态，再在“设置 → 关于软件”中确认授权。当天的启动次数要到 UTC 日结束后才会随 `usage` 提交。
+
+Desktop 三个异常来源共用上报专用的安装标识，Mobile 独立生成并持久化随机安装标识。Desktop 异常队列最多保留 50 条、24 小时。入队时匿名的事件始终匿名。任务归属明确且发送时账号一致才读取当前登录凭据，退出或换号后原事件按安装标识匿名发送。
 
 构建时指定 `TELEMETRY_SSO_AUDIENCE`，投递时按接口检查受众与权限，仅向各自已核验的目标发送，不跟随重定向。Hub 配置 `TELEMETRY_SSO_ISSUER`、`TELEMETRY_SSO_PUBLIC_KEY` 和同一受众，验证 RS256 签名、`typ=at+jwt`、iss、aud、sub、iat、exp 和 scope。固定客户端复用普通登录 Access Token，不接受带 project_id 的专票。异常、反馈、灰度统一要求 telemetry。画像和汇总始终匿名。管理员可以查询账号 ID 和事件发生时上报凭据中的姓名。自定义项目保持原有项目鉴权。
 
