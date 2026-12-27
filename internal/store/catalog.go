@@ -84,7 +84,7 @@ func initCatalog(db *sql.DB) error {
 	if _, err = tx.Exec(catalogSQL); err != nil {
 		return err
 	}
-	for _, col := range [][2]string{{"hardware", "'{}'"}, {"device_ref", "''"}} {
+	for _, col := range [][2]string{{"hardware", "'{}'"}, {"device_ref", "''"}, {"device_name", "''"}} {
 		var ok bool
 		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('client_profile') WHERE name=?)", col[0]).Scan(&ok); err != nil {
 			return err

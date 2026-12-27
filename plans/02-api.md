@@ -44,9 +44,9 @@
 
 | 能力 | POST 相对路径 | 发送条件 |
 | --- | --- | --- |
-| `device` | `profile`、`org/binding` | 用户授权后发送画像。仅在用户同意关联且登录凭证有效时单独请求组织绑定 |
+| `device` | `profile` | Desktop 按环境配置自动发送画像，不发起组织绑定 |
 | `error` | `events` | Desktop 主进程自动投递 desktop、webclient、platform 三个项目的异常 |
-| `usage` | `usage` | 用户授权后汇总使用情况，仅提交已结束的 UTC 日 |
+| `usage` | `usage` | Desktop 按环境配置自动汇总使用情况，仅提交已结束的 UTC 日 |
 | `feedback` | `feedback` | 用户主动提交，附带环境快照需另行确认 |
 | `rollout` | `rollout` | 构建已预置验签公钥时，检查更新可请求灰度决策 |
 
@@ -54,11 +54,11 @@
 
 **核对网关**　一个域名即可提供全部五项能力。使用组织绑定时，除五个主接口外，反向代理还需转发同域的 `POST /api/v1/org/binding`，保留原始 Host 和 Authorization。健康检查 `GET /healthz` 仅验证服务和数据库连通性。若画像可达而绑定返回 HTML 403，先核对网关的路径和方法限制。若返回 JSON 错误 `Host not allowed`，核对 `TELEMETRY_ALLOWED_HOSTS`。
 
-**用户授权与数据隔离**　画像和使用统计分别授权，默认关闭，撤回时清除对应待发数据。更换基址后需要重新授权，旧目标的队列和灰度决策不能带到新目标。排查启动后看不到设备的问题时，先检查启动日志中的实际基址和 `device` 状态，再在“设置 → 关于软件”中确认授权。当天的启动次数要到 UTC 日结束后才会随 `usage` 提交。
+**Desktop 配置与数据隔离**　画像和使用统计按环境分别启用。停用时清除对应待发数据，更换基址时丢弃旧目标的队列和灰度决策。排查启动后看不到设备的问题时，检查启动日志中的实际基址和 `device` 状态。当天的启动次数要到 UTC 日结束后才会随 `usage` 提交。
 
 Desktop 三个异常来源共用上报专用的安装标识，Mobile 独立生成并持久化随机安装标识。Desktop 异常队列最多保留 50 条、24 小时。入队时匿名的事件始终匿名。任务归属明确且发送时账号一致才读取当前登录凭据，退出或换号后原事件按安装标识匿名发送。
 
-构建时指定 `TELEMETRY_SSO_AUDIENCE`，投递时按接口检查受众与权限，仅向各自已核验的目标发送，不跟随重定向。Hub 配置 `TELEMETRY_SSO_ISSUER`、`TELEMETRY_SSO_PUBLIC_KEY` 和同一受众，验证 RS256 签名、`typ=at+jwt`、iss、aud、sub、iat、exp 和 scope。固定客户端复用普通登录 Access Token，不接受带 project_id 的专票。异常、反馈、灰度统一要求 telemetry。画像和汇总始终匿名。管理员可以查询账号 ID 和事件发生时上报凭据中的姓名。自定义项目保持原有项目鉴权。
+构建时指定 `TELEMETRY_SSO_AUDIENCE`，投递时按接口检查受众与权限，仅向各自已核验的目标发送，不跟随重定向。Hub 配置 `TELEMETRY_SSO_ISSUER`、`TELEMETRY_SSO_AUDIENCE` 和 `TELEMETRY_SSO_PUBLIC_KEY`，验证 RS256 签名、`typ=at+jwt`、iss、aud、sub、iat、exp 和 scope。固定客户端复用普通登录 Access Token，不接受带 project_id 的专票。异常、反馈、灰度统一要求 telemetry。画像和汇总不附账号凭据。管理员可以查询账号 ID 和事件发生时上报凭据中的姓名。自定义项目保持原有项目鉴权。
 
 两个客户端构建时通过 `TELEMETRY_ROLLOUT_PUBLIC_KEY` 预置本部署的 Ed25519 原始 32 字节公钥（标准 Base64）。请求带随机 nonce，签名、请求摘要、项目、快照版本或时效检查失败时仅使用同目标、账号、安装和版本的有效缓存，否则使用默认行为。Desktop 的 updates 和发布条件仅限制已验证的更新，Mobile 的 feedback 控制反馈入口，默认均启用。
 
@@ -68,10 +68,11 @@ Desktop 三个异常来源共用上报专用的安装标识，Mobile 独立生�
 
 - 客户端用上报专用的 `X-Device-ID`，不要携带凭证。受控服务使用项目令牌和 `X-Instance-ID`，仅限 `standalone_linux`。两种标识均为 32 位小写十六进制，主库只存按项目计算的摘要。
 - `deploymentMode` 允许 `desktop_bundled`、`standalone_linux`、`browser`、`mobile`，`channel` 允许 `stable`、`beta`、`canary`、`internal`。版本为三段数字，可附加如 `-beta.1` 的预发布后缀。可选 `components` 只接受四个内置项目名。
+- 仅 `desktop_bundled` 画像可带 `deviceName`。Desktop 优先使用本机配置名称，否则取主机名，不拼接系统用户名。最多 96 个字符，去掉首尾空白，排除控制字符、换行和路径分隔符。名称可能识别个人，仅在管理员的 `GET /admin/profiles/devices` 结果中返回，不作为设备标识。先升级接收端，再发布带名称的 Desktop，旧接收端会拒绝未知字段。
 - `os` 允许 darwin、win32、linux、ios、android。`osVersion` 为一至四段数字，Linux 也允许如 `ubuntu-24.04` 的规范标识。`arch` 允许 arm64、x64、amd64。
 - 画像和反馈快照共用可选 `hardware`，仅含品牌、型号、CPU 型号与逻辑核数、GPU 型号、整数 GB 内存和剩余磁盘区间。型号只出现一次时归为其他，占比以该项有值的安装数为分母。反馈不接收工具列表。
 - 可选 `toolchains` 按[工具白名单](../internal/modules/profile/profile.go)发送一至四段数字版本。未安装、超时、未探测或无法规范化时省略对应字段，不接受 `none`、命令输出、路径和环境变量。浏览器及移动端不附带工具。检出率的分母是所选范围内上报过画像的安装实例数。
-- 客户端应在取得授权后异步探测并缓存 24 小时。服务端从首次接收起按 24 小时窗口去重，版本、组件版本或工具变化仅额外刷新一次。接收成功或已去重均返回 `204`。超过存储容量或限流返回 `429`，遵循 Retry-After。
+- 服务端从首次接收起按 24 小时窗口去重，设备名称、版本、组件版本、硬件或工具变化共用一次额外刷新机会。接收成功或已去重均返回 `204`。超过存储容量或限流返回 `429`，遵循 Retry-After。
 
 ## 意见反馈
 

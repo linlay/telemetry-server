@@ -34,6 +34,32 @@ func count(t *testing.T, db *sql.DB, query string) int64 {
 	return n
 }
 
+func TestProfileDeviceName(t *testing.T) {
+	f, _ := newSSOEnv(t)
+	post := func(name string, status int) {
+		t.Helper()
+		body := strings.Replace(contract(t, "profile"), "{", fmt.Sprintf(`{"deviceName":%q,`, name), 1)
+		checkDesktopResponse(t, f.request("POST", "/api/v1/profile", body, "", func(r *http.Request) {
+			r.Header.Set("X-Device-ID", strings.Repeat("a", 32))
+		}), status)
+	}
+	for _, invalid := range []string{"  ", "PC\n01", "/Users/private", "C:\\Users", strings.Repeat("机", 97)} {
+		post(invalid, 400)
+	}
+	post("Studio", 204)
+	f.now = f.now.Add(time.Minute)
+	post("设计组 · 02", 204)
+	admin := checkDesktopResponse(t, f.request("GET", "/admin/profiles/devices", "", "admin"), 200)
+	var page profile.DevicePage
+	if err := json.Unmarshal([]byte(admin), &page); err != nil || len(page.Items) != 1 || page.Items[0].DeviceName != "设计组 · 02" {
+		t.Fatalf("renamed installation: %s, %v", admin, err)
+	}
+	reader := checkDesktopResponse(t, f.request("GET", "/admin/profiles/devices", "", "reader"), 200)
+	if !strings.Contains(reader, page.Items[0].InstallationID) || strings.Contains(reader, "deviceName") || strings.Contains(reader, "设计组") {
+		t.Fatal("reader should see only the installation ID without the name")
+	}
+}
+
 func TestProfileBudget(t *testing.T) {
 	f := newErrorFixture(t)
 	db := f.hub.db

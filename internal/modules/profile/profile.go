@@ -33,6 +33,7 @@ func ValidMode(mode string) bool {
 type Hardware map[string]any
 
 var modelName = regexp.MustCompile(`^[\pL\pN ()+,._®™@-]{1,96}$`)
+var deviceName = regexp.MustCompile(`^[^\pC\p{Zl}\p{Zp}/\\]{1,96}$`)
 
 func (h *Hardware) UnmarshalJSON(data []byte) error {
 	values := map[string]any{}
@@ -72,6 +73,7 @@ type Snapshot struct {
 }
 type Report struct {
 	Snapshot
+	DeviceName string            `json:"deviceName,omitempty"`
 	Channel    string            `json:"channel"`
 	Components map[string]string `json:"components,omitempty"`
 }
@@ -132,11 +134,15 @@ func Parse(raw []byte) (Report, error) {
 	var wire struct {
 		Mode                                  string `json:"deploymentMode"`
 		Version, OS, OSVersion, Arch, Channel string
+		DeviceName                            string
 		Hardware                              Hardware
 		Toolchains, Components                json.RawMessage
 	}
-	if platform.ExactObject(raw, "deploymentMode channel version components os osVersion arch toolchains hardware", &wire) != nil ||
+	if platform.ExactObject(raw, "deploymentMode channel version components os osVersion arch toolchains hardware deviceName", &wire) != nil ||
 		!slices.Contains([]string{"stable", "beta", "canary", "internal"}, wire.Channel) {
+		return Report{}, platform.ErrInvalidJSON
+	}
+	if name := wire.DeviceName; name != "" && (wire.Mode != "desktop_bundled" || !deviceName.MatchString(name) || strings.TrimSpace(name) != name) {
 		return Report{}, platform.ErrInvalidJSON
 	}
 	tools, err := ParseTools(wire.Toolchains)
@@ -148,7 +154,7 @@ func Parse(raw []byte) (Report, error) {
 		return Report{}, platform.ErrInvalidJSON
 	}
 	components, err := ParseVersions(wire.Components, "desktop webclient platform mobile", version)
-	return Report{s, wire.Channel, components}, err
+	return Report{Snapshot: s, DeviceName: wire.DeviceName, Channel: wire.Channel, Components: components}, err
 }
 
 const MaxDevices = 100000
@@ -175,8 +181,8 @@ func Save(ctx context.Context, db *sql.DB, project, device string, r Report, now
 	var oldHardware, oldTools, oldComponents string
 	var last, start int64
 	var refreshed bool
-	err = tx.QueryRow(`SELECT deployment_mode,channel,version,os,os_version,arch,component_versions,toolchains,hardware,last_seen,window_start,refreshed
- FROM client_profile WHERE project_id=? AND device_hash=?`, project, digest[:]).Scan(&previous.Mode, &previous.Channel, &previous.Version, &previous.OS, &previous.OSVersion, &previous.Arch, &oldComponents, &oldTools, &oldHardware, &last, &start, &refreshed)
+	err = tx.QueryRow(`SELECT deployment_mode,channel,version,os,os_version,arch,component_versions,toolchains,hardware,device_name,last_seen,window_start,refreshed
+ FROM client_profile WHERE project_id=? AND device_hash=?`, project, digest[:]).Scan(&previous.Mode, &previous.Channel, &previous.Version, &previous.OS, &previous.OSVersion, &previous.Arch, &oldComponents, &oldTools, &oldHardware, &previous.DeviceName, &last, &start, &refreshed)
 	now = now.UTC()
 	stamp := now.UnixMilli()
 	day := now.Format(time.DateOnly)
@@ -196,18 +202,18 @@ func Save(ctx context.Context, db *sql.DB, project, device string, r Report, now
 	case stamp-start >= (24 * time.Hour).Milliseconds():
 		start, refreshed = stamp, false
 	default:
-		if refreshed || stamp < last || (r.Version == previous.Version && string(components) == oldComponents && string(tools) == oldTools && string(hardware) == oldHardware) {
+		if refreshed || stamp < last || (r.DeviceName == previous.DeviceName && r.Version == previous.Version && string(components) == oldComponents && string(tools) == oldTools && string(hardware) == oldHardware) {
 			return nil
 		}
 		refreshed = true
 	}
-	_, err = tx.Exec(`INSERT INTO client_profile(project_id,device_hash,device_ref,deployment_mode,channel,version,os,os_version,arch,component_versions,toolchains,hardware,first_seen,last_seen,window_start,refreshed)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err = tx.Exec(`INSERT INTO client_profile(project_id,device_hash,device_ref,device_name,deployment_mode,channel,version,os,os_version,arch,component_versions,toolchains,hardware,first_seen,last_seen,window_start,refreshed)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
  ON CONFLICT(project_id,device_hash) DO UPDATE SET
- device_ref=excluded.device_ref,deployment_mode=excluded.deployment_mode,channel=excluded.channel,version=excluded.version,os=excluded.os,os_version=excluded.os_version,
+ device_ref=excluded.device_ref,device_name=excluded.device_name,deployment_mode=excluded.deployment_mode,channel=excluded.channel,version=excluded.version,os=excluded.os,os_version=excluded.os_version,
  arch=excluded.arch,component_versions=excluded.component_versions,toolchains=excluded.toolchains,hardware=excluded.hardware,
  last_seen=excluded.last_seen,window_start=excluded.window_start,refreshed=excluded.refreshed`,
-		project, digest[:], ref, r.Mode, r.Channel, r.Version, r.OS, r.OSVersion, r.Arch, string(components), string(tools), string(hardware), stamp, stamp, start, refreshed)
+		project, digest[:], ref, r.DeviceName, r.Mode, r.Channel, r.Version, r.OS, r.OSVersion, r.Arch, string(components), string(tools), string(hardware), stamp, stamp, start, refreshed)
 	if err != nil {
 		return err
 	}

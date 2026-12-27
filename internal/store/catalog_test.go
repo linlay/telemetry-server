@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestHardwareUpgrade(t *testing.T) {
+func TestProfileUpgrade(t *testing.T) {
 	db, reader, err := OpenCatalog(filepath.Join(t.TempDir(), "catalog.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -21,11 +21,14 @@ func TestHardwareUpgrade(t *testing.T) {
 	if _, err = db.Exec("ALTER TABLE client_profile DROP COLUMN device_ref"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = db.Exec("ALTER TABLE client_profile DROP COLUMN device_name"); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if err = initCatalog(db); err != nil {
 			t.Fatal(err)
 		}
-		if _, err = db.Exec("SELECT hardware,device_ref FROM client_profile LIMIT 0"); err != nil {
+		if _, err = db.Exec("SELECT hardware,device_ref,device_name FROM client_profile LIMIT 0"); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -36,6 +36,7 @@ type DeviceItem struct {
 	ProjectKind        string            `json:"projectKind"`
 	ProjectEnabled     bool              `json:"projectEnabled"`
 	InstallationID     string            `json:"installationId"`
+	DeviceName         string            `json:"deviceName,omitempty"`
 	DeploymentMode     string            `json:"deploymentMode"`
 	Channel            string            `json:"channel"`
 	Version            string            `json:"version"`
@@ -487,7 +488,7 @@ func QueryDevices(ctx context.Context, db *sql.DB, dq DeviceQuery, now time.Time
  substr(lower(hex(cp.device_hash)),1,12),cp.deployment_mode,cp.channel,cp.version,` + DesktopVersionExpr + `,
  cp.os,cp.os_version,cp.arch,cp.component_versions,cp.toolchains,cp.hardware,cp.first_seen,cp.last_seen`
 	if dq.IncludeOrg {
-		selectCols += `,coalesce(u.id,''),coalesce(u.name,''),coalesce(u.status,''),coalesce(u.department_id,''),coalesce(d.name,''),coalesce(b.sso_subject,''),coalesce(b.bound_at,0),b.seq IS NOT NULL`
+		selectCols += `,cp.device_name,coalesce(u.id,''),coalesce(u.name,''),coalesce(u.status,''),coalesce(u.department_id,''),coalesce(d.name,''),coalesce(b.sso_subject,''),coalesce(b.bound_at,0),b.seq IS NOT NULL`
 	}
 	offset := int64(dq.Page-1) * int64(dq.PageSize)
 	itemArgs := append(append([]any(nil), args...), dq.PageSize, offset)
@@ -506,7 +507,7 @@ func QueryDevices(ctx context.Context, db *sql.DB, dq DeviceQuery, now time.Time
 			&item.OS, &item.OSVersion, &item.Arch, &compRaw, &toolsRaw, &hwRaw, &item.FirstSeen, &item.LastSeen,
 		}
 		if dq.IncludeOrg {
-			dest = append(dest, &item.UserID, &item.UserName, &item.UserStatus, &item.DepartmentID, &item.DepartmentName, &item.SSOSubject, &item.BoundAt, &hasBinding)
+			dest = append(dest, &item.DeviceName, &item.UserID, &item.UserName, &item.UserStatus, &item.DepartmentID, &item.DepartmentName, &item.SSOSubject, &item.BoundAt, &hasBinding)
 		}
 		if err = rows.Scan(dest...); err != nil {
 			return DevicePage{}, err
