@@ -17,13 +17,6 @@ import (
 	"github.com/linlay/error-hub-server/ui"
 )
 
-func setting(name, legacy string) string {
-	if value, ok := os.LookupEnv("TELEMETRY_" + name); ok {
-		return value
-	}
-	return os.Getenv(legacy)
-}
-
 func main() {
 	syscall.Umask(0077)
 	addr := os.Getenv("ADDR")
@@ -41,9 +34,9 @@ func main() {
 		cfg.ProjectsFile = "projects.yml"
 	}
 	cfg.SigningKey = os.Getenv("TELEMETRY_SIGNING_KEY")
-	cfg.SSOIssuer = setting("SSO_ISSUER", "ERROR_HUB_SSO_ISSUER")
-	cfg.SSOAudience = setting("SSO_AUDIENCE", "ERROR_HUB_SSO_AUDIENCE")
-	if pemPath := setting("SSO_PUBLIC_KEY", "ERROR_HUB_SSO_PUBLIC_KEY"); pemPath != "" || cfg.SSOIssuer != "" || cfg.SSOAudience != "" {
+	cfg.SSOIssuer = os.Getenv("TELEMETRY_SSO_ISSUER")
+	cfg.SSOAudience = os.Getenv("TELEMETRY_SSO_AUDIENCE")
+	if pemPath := os.Getenv("TELEMETRY_SSO_PUBLIC_KEY"); pemPath != "" || cfg.SSOIssuer != "" || cfg.SSOAudience != "" {
 		if cfg.SSOIssuer == "" || cfg.SSOAudience == "" || pemPath == "" {
 			log.Fatal("SSO requires issuer, audience and RSA public key file")
 		}
@@ -57,7 +50,7 @@ func main() {
 		}
 		cfg.SSOPublicKey = key
 	}
-	for v := range strings.SplitSeq(setting("ALLOWED_HOSTS", "ERROR_HUB_ALLOWED_HOSTS"), ",") {
+	for v := range strings.SplitSeq(os.Getenv("TELEMETRY_ALLOWED_HOSTS"), ",") {
 		if host := strings.TrimSpace(v); host != "" {
 			cfg.AllowedHosts = append(cfg.AllowedHosts, host)
 		}

@@ -16,26 +16,15 @@ import (
 var shortDeviceIDPattern = regexp.MustCompile(`^[a-f0-9]{12}$`)
 
 func (h *Hub) collectOrgBinding(w http.ResponseWriter, r *http.Request) {
-	var p Project
-	var ok bool
-	if r.Method == http.MethodDelete {
-		p, ok = h.collector(r.Header.Get("X-Project-ID"))
-		if !ok || !p.Enabled || len(r.Header.Values("X-Project-ID")) != 1 {
-			writeError(w, 404, "Collector not available")
-			return
-		}
-		if len(r.Header.Values("Content-Encoding")) > 0 || !validReportHeaders(r, "X-Project-Name") ||
-			len(r.Header.Values("X-Environment")) != 0 || len(r.Header.Values("X-Brand")) != 0 || r.URL.ForceQuery {
-			telemetryError(w, platform.ErrInvalidJSON)
-			return
-		}
-	} else {
-		p, ok = h.intakeProject(w, r)
-		if !ok {
-			return
-		}
+	p, ok := h.collector(r.Header.Get("X-Project-ID"))
+	if !ok || !p.Enabled || len(r.Header.Values("X-Project-ID")) != 1 {
+		writeError(w, 404, "Collector not available")
+		return
 	}
-	if p.Kind != "client" {
+	// The verified bearer and device header are the complete binding request.
+	if p.Kind != "client" || r.ContentLength != 0 || r.URL.RawQuery != "" || r.URL.ForceQuery ||
+		len(r.Header.Values("Content-Encoding")) > 0 || !validReportHeaders(r, "X-Project-Name") ||
+		len(r.Header.Values("X-Environment")) != 0 || len(r.Header.Values("X-Brand")) != 0 {
 		telemetryError(w, platform.ErrInvalidJSON)
 		return
 	}
@@ -58,26 +47,11 @@ func (h *Hub) collectOrgBinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodDelete {
-		if r.URL.RawQuery != "" {
-			telemetryError(w, platform.ErrInvalidJSON)
-			return
-		}
 		if err := org.Unbind(r.Context(), h.db, p.ID, deviceID, account.Issuer, account.Subject, now); err != nil {
 			storageFailure(w)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	body, ok := desktopBody(w, r, 1024)
-	if !ok {
-		return
-	}
-	var in struct {
-		Consent *bool `json:"consent"`
-	}
-	if platform.ExactObject(body, "consent", &in) != nil || in.Consent == nil || !*in.Consent {
-		telemetryError(w, platform.ErrInvalidJSON)
 		return
 	}
 	out, err := org.Bind(r.Context(), h.db, p.ID, deviceID, account.Issuer, account.Subject, now)

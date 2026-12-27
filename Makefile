@@ -15,7 +15,6 @@ frontend: $(WEB)/node_modules/.error-hub-deps
 backend: frontend
 	mkdir -p bin
 	go build -trimpath -tags embed_ui -o $(BIN) ./cmd/error-hub
-	ln -sf telemetry bin/error-hub
 
 test:
 	go test -race ./... && go vet ./...

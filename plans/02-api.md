@@ -44,13 +44,24 @@
 
 | 能力 | POST 相对路径 | 发送条件 |
 | --- | --- | --- |
-| `device` | `profile` | Desktop 按环境配置自动发送画像，不发起组织绑定 |
+| `device` | `profile`、`org/binding` | 自动发送画像，登录验证完成后补充绑定 |
 | `error` | `events` | Desktop 主进程自动投递 desktop、webclient、platform 三个项目的异常 |
 | `usage` | `usage` | Desktop 按环境配置自动汇总使用情况，仅提交已结束的 UTC 日 |
 | `feedback` | `feedback` | 用户主动提交，附带环境快照需另行确认 |
 | `rollout` | `rollout` | 构建已预置验签公钥时，检查更新可请求灰度决策 |
 
-**迁移旧环境包**　删除顶层 `report`，在 `telemetry` 中填写基址和能力列表。旧字段、新旧并存、非法基址、未知或重复能力都会导致打包失败。重新打包环境并用新包构建 Desktop，再通过安装、升级或导入环境包应用配置。构建时固定可信基址和允许的能力，运行时只能缩小范围。仅修改本机配置无法更换投递目标。
+**账号关联**　`POST /api/v1/profile` 只发送设备画像。登录、恢复或切换账号后，客户端用同一上报设备标识发送一次空请求体的绑定请求。账号由服务端验签取得，禁止自报身份、查询参数和任何请求体。退出登录不发送解绑请求。
+
+```http
+POST /api/v1/org/binding HTTP/1.1
+Host: telemetry.example.test
+X-Project-ID: desktop
+X-Device-ID: 00000000000000000000000000000002
+Authorization: Bearer <SSO access token>
+Content-Length: 0
+```
+
+绑定成功返回 200。`bound=true` 表示设备已关联登录账号，`matched=true` 表示已在组织名册中找到该账号。未匹配时可稍后导入名册。重复绑定同一账号保持幂等，换号时结束之前的绑定。
 
 **核对网关**　一个域名即可提供全部五项能力。使用组织绑定时，除五个主接口外，反向代理还需转发同域的 `POST /api/v1/org/binding`，保留原始 Host 和 Authorization。健康检查 `GET /healthz` 仅验证服务和数据库连通性。若画像可达而绑定返回 HTML 403，先核对网关的路径和方法限制。若返回 JSON 错误 `Host not allowed`，核对 `TELEMETRY_ALLOWED_HOSTS`。
 
@@ -58,7 +69,7 @@
 
 Desktop 三个异常来源共用上报专用的安装标识，Mobile 独立生成并持久化随机安装标识。Desktop 异常队列最多保留 50 条、24 小时。入队时匿名的事件始终匿名。任务归属明确且发送时账号一致才读取当前登录凭据，退出或换号后原事件按安装标识匿名发送。
 
-构建时指定 `TELEMETRY_SSO_AUDIENCE`，投递时按接口检查受众与权限，仅向各自已核验的目标发送，不跟随重定向。Hub 配置 `TELEMETRY_SSO_ISSUER`、`TELEMETRY_SSO_AUDIENCE` 和 `TELEMETRY_SSO_PUBLIC_KEY`，验证 RS256 签名、`typ=at+jwt`、iss、aud、sub、iat、exp 和 scope。固定客户端复用普通登录 Access Token，不接受带 project_id 的专票。异常、反馈、灰度统一要求 telemetry。画像和汇总不附账号凭据。管理员可以查询账号 ID 和事件发生时上报凭据中的姓名。自定义项目保持原有项目鉴权。
+构建时指定 `TELEMETRY_SSO_AUDIENCE`，投递时按接口检查受众与权限，仅向各自已核验的目标发送，不跟随重定向。Hub 配置 `TELEMETRY_SSO_ISSUER`、`TELEMETRY_SSO_AUDIENCE` 和 `TELEMETRY_SSO_PUBLIC_KEY`，验证 RS256 签名、`typ=at+jwt`、iss、aud、sub、iat、exp 和 scope。固定客户端复用普通登录 Access Token，不接受带 project_id 的专票。异常、反馈、灰度和设备绑定统一要求 telemetry。画像和汇总不附账号凭据。管理员可以查询账号 ID 和事件发生时上报凭据中的姓名。自定义项目保持原有项目鉴权。
 
 两个客户端构建时通过 `TELEMETRY_ROLLOUT_PUBLIC_KEY` 预置本部署的 Ed25519 原始 32 字节公钥（标准 Base64）。请求带随机 nonce，签名、请求摘要、项目、快照版本或时效检查失败时仅使用同目标、账号、安装和版本的有效缓存，否则使用默认行为。Desktop 的 updates 和发布条件仅限制已验证的更新，Mobile 的 feedback 控制反馈入口，默认均启用。
 

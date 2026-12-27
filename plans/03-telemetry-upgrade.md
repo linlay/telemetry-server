@@ -4,7 +4,7 @@
 
 所有部署使用统一名称和协议，项目及环境负责数据隔离。没有品牌选择、品牌字段或按品牌划分的数据库。
 
-**实施进度** · 本仓库与 [telemetry-website](https://github.com/linlay/error-hub-website) 已实现 Phase 0 至 Phase 3 的 Telemetry 接收服务、管理台、签名发布和自动化回归。保留合仓版本的项目异常库结构。旧分仓版本的升级约束见[第一次使用](../README.md#第一次使用)。Desktop 的采集、授权和配置切换，以及 Transit Hub 的退场由相关仓库独立处理。接入时以 [API v1](02-api.md)、[主库容量](../README.md#主库写入与容量) 和[签名配置](../README.md#启用灰度发布)为准。
+**实施进度** · 本仓库与 [telemetry-website](https://github.com/linlay/error-hub-website) 已实现 Phase 0 至 Phase 3 的 Telemetry 接收服务、管理台、签名发布和自动化回归。保留合仓版本的项目异常库结构。旧分仓版本的升级约束见[第一次使用](../README.md#第一次使用)。Desktop 的采集和配置切换，以及 Transit Hub 的退场由相关仓库独立处理。接入时以 [API v1](02-api.md)、[主库容量](../README.md#主库写入与容量) 和[签名配置](../README.md#启用灰度发布)为准。
 
 ---
 
@@ -38,7 +38,7 @@
 - **多形态区分**：结合运行形态标签（`desktop_bundled` / `standalone_linux` / `browser` / `mobile`），清晰区分桌面内嵌组件与未来独立 Linux 云端部署的稳定性表现。
 
 ### P1：版本信息与本地工具链环境画像（Environment Profile）
-针对智能体桌面端高度依赖用户本机 Shell 与开发工具链的特点，提供经过用户授权、按白名单采集的环境画像：
+针对智能体桌面端高度依赖用户本机 Shell 与开发工具链的特点，按环境白名单采集设备画像，在已验证登录后补充账号绑定：
 
 - **上报节奏**：低频克制——客户端启动后延迟检测并上报，同一设备每 24 小时最多上报一次（版本或工具链变更时允许立即刷新一次）。
 - **采集维度**：
@@ -279,18 +279,9 @@ internal/
 
 ---
 
-## 六、项目命名与平滑兼容策略
+## 六、部署配置
 
-升级保留已有部署和调用入口。
-
-1. **展示与产品名**：管理台标题、文档与发布包对外统一为 **Telemetry**（`telemetry`）。
-2. **环境变量平滑兼容**：
-   - 已支持 `TELEMETRY_SSO_*`、`TELEMETRY_SIGNING_KEY` 和 Compose 的 `TELEMETRY_PORT`。
-   - 启动时兼容读取旧环境变量（`ERROR_HUB_SSO_*`、`ERROR_HUB_PORT`），新旧同时配置时以新变量优先，不破坏老 Compose 与 `.env`。
-3. **数据目录与接口兼容**：
-   - 继续使用现有 `DATA_DIR` 与 `catalog.sqlite` + `<projectId>.sqlite`，升级时仅在 `catalog.sqlite` 内 `CREATE TABLE IF NOT EXISTS` 新增表并开启 WAL。
-   - `POST /api/v1/events` 与既有 `/admin/issues/*` 路由和响应格式保持 100% 向后兼容。
-4. **目录与兼容入口**：两个独立仓库放在 `telemetry/` 下。保留现有 Go Module、Compose 服务标识、原卷名与登录 Cookie。新二进制、镜像、离线压缩包均使用 `telemetry`，旧命令 `bin/error-hub` 继续可用。
+服务入口、镜像和离线包统一使用 `telemetry`。部署变量见[运行说明](../README.md)。设备画像与登录后的空请求体绑定使用[当前协议](02-api.md#desktop-接入)。管理台、接收端和客户端配套升级。
 
 ---
 

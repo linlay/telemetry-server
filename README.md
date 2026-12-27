@@ -7,7 +7,7 @@
 - [意见反馈](plans/02-api.md#意见反馈)允许只提交用户填写的文字。经用户同意可附带环境快照和事件编号。管理员可在详情里更新状态、查看处理历史、跳转至本项目异常。
 - [使用洞察](plans/02-api.md#按日使用汇总)接收已结束的 UTC 日汇总。看板按版本和部署形态展示采用率、工具调用、时长和升级漏斗。
 - [灰度测试](#启用灰度发布)支持先模拟再签名发布，可查看版本质量并回滚。提供开关和更新元数据，客户端自行决定是否更新。
-- [升级规划](plans/03-telemetry-upgrade.md)的 Telemetry 侧已实现。客户端接入、授权界面和旧服务切换独立进行。本仓库提供请求示例和验签示例。
+- [升级规划](plans/03-telemetry-upgrade.md)的 Telemetry 侧已实现。本仓库提供请求示例和验签示例。
 
 ## 第一次使用
 
@@ -86,14 +86,14 @@ make build
 | `PROJECTS_FILE` | 工作目录中的 `projects.yml`（若存在） | 显式指定路径时文件必须可读，设为空字符串则关闭自动补齐。Compose 只读挂载到 `/etc/error-hub/projects.yml` |
 | `INITIAL_ADMIN_PASSWORD` | 空 | 仅在没有账号时生效。指定初始密码后跳过密码文件生成，重启不会重置密码。初始密码、新建账号和修改密码均要求至少 8 个字符，最多 72 字节 |
 | `COOKIE_SECURE` | `false` | 使用 HTTPS 访问管理台时设为 `true` |
-| `TELEMETRY_ALLOWED_HOSTS` | 本机 | 所有 `/api/v1/` 请求的 Host 白名单，兼容 `ERROR_HUB_ALLOWED_HOSTS`。逗号分隔，显式端口必须一致。不配置时仅允许 localhost、127.0.0.1 和 [::1] |
+| `TELEMETRY_ALLOWED_HOSTS` | 本机 | 所有 `/api/v1/` 请求的 Host 白名单。逗号分隔，显式端口必须一致。不配置时仅允许 localhost、127.0.0.1 和 [::1] |
 | `TRUSTED_PROXIES` | 空 | 逗号分隔的最后一跳代理 CIDR，仅信任会覆盖 `X-Real-IP` 的代理。直接访问时留空 |
 | `TELEMETRY_SSO_ISSUER` | 空 | 受信任的签发者，须与令牌中的 `iss` 完全一致 |
 | `TELEMETRY_SSO_AUDIENCE` | 空 | SSO Access Token 中允许此部署使用的受众 |
 | `TELEMETRY_SSO_PUBLIC_KEY` | 空 | RSA 公钥 PEM 文件路径，至少 2048 位。容器需只读挂载公钥 |
 | `TELEMETRY_SIGNING_KEY` | 空 | 用于 Ed25519 签名的 PKCS#8 PEM 私钥文件路径。留空可编辑和模拟，禁止签名发布、回滚和客户端拉取 |
 
-新版程序为 `bin/telemetry`，`make build` 同时生成 `bin/error-hub` 兼容入口。旧变量 `ERROR_HUB_SSO_*`、`ERROR_HUB_PORT` 仍可用，新变量优先。端口变量仅用于 Compose，直接启动用 `ADDR`。
+服务入口为 `bin/telemetry`。部署时只读取 `TELEMETRY_*` 上报配置。Compose 端口使用 `TELEMETRY_PORT`，直接启动用 `ADDR`。
 
 三个 SSO 变量须一起配置。全部留空时，匿名和服务接收正常，客户端携带凭证会得到 401。Desktop 和 Mobile 的投递目标、身份校验与灰度公钥要求见[客户端接入](plans/02-api.md#desktop-接入)。
 

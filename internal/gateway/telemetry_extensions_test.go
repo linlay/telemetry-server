@@ -451,10 +451,10 @@ func TestVersionQualityP1(t *testing.T) {
 		}), code)
 	}
 	for _, badStartup := range []string{
-		`{"0.6.2":{"attempts":2,"ready":3}}`,                          // ready > attempts
-		`{"0.6.2":{"attempts":-1,"ready":0}}`,                         // negative
-		`{"0.6.2":{"attempts":2}}`,                                    // missing ready
-		`{"badver":{"attempts":1,"ready":1}}`,                         // invalid version
+		`{"0.6.2":{"attempts":2,"ready":3}}`,                                  // ready > attempts
+		`{"0.6.2":{"attempts":-1,"ready":0}}`,                                 // negative
+		`{"0.6.2":{"attempts":2}}`,                                            // missing ready
+		`{"badver":{"attempts":1,"ready":1}}`,                                 // invalid version
 		`{"0.6.2":{"attempts":1,"ready":1},"0.6.2":{"attempts":1,"ready":1}}`, // duplicate version key
 	} {
 		body := fmt.Sprintf(`{"day":"2026-12-23","deploymentMode":"desktop_bundled","version":"0.6.2","os":"darwin","launches":1,"durationBucket":"5-30m","startupByVersion":%s}`, badStartup)
@@ -574,18 +574,24 @@ func TestOrganizationAndDepartmentHeatmapP1P2(t *testing.T) {
 	// 3. Binding BEFORE roster import is preserved as unmatched until roster arrives.
 	devEarly := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"
 	tok1 := mintSSOToken(t, key, t0, "emp-01", "林青")
-	// Reject untrusted identity fields in binding payload.
-	checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", `{"consent":true,"userId":"U01"}`, "", func(r *http.Request) {
-		r.Header.Set("X-Project-ID", "desktop")
+	// Only the two identifiers in the headers are accepted. No legacy payload.
+	for _, body := range []string{`{"consent":true}`, `{"userId":"U01"}`, `{}`, "null"} {
+		checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", body, "", func(r *http.Request) {
+			r.Header.Set("X-Device-ID", devEarly)
+			r.Header.Set("Authorization", "Bearer "+tok1)
+		}), 400)
+	}
+	checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding?userId=U01", "", "", func(r *http.Request) {
 		r.Header.Set("X-Device-ID", devEarly)
 		r.Header.Set("Authorization", "Bearer "+tok1)
 	}), 400)
 	// Reject unauthenticated binding.
-	checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", `{"consent":true}`, "", func(r *http.Request) {
+	checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", "", "", func(r *http.Request) {
 		r.Header.Set("X-Project-ID", "desktop")
 		r.Header.Set("X-Device-ID", devEarly)
 	}), 401)
-	bindRaw := checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", `{"consent":true}`, "", func(r *http.Request) {
+	bindRaw := checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", "", "", func(r *http.Request) {
+		r.Header.Del("Content-Type")
 		r.Header.Set("X-Project-ID", "desktop")
 		r.Header.Set("X-Device-ID", devEarly)
 		r.Header.Set("Authorization", "Bearer "+tok1)
@@ -626,7 +632,7 @@ func TestOrganizationAndDepartmentHeatmapP1P2(t *testing.T) {
 		}), 204)
 	}
 	// Bind second device to U01.
-	checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", `{"consent":true}`, "", func(r *http.Request) {
+	checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", "", "", func(r *http.Request) {
 		r.Header.Set("X-Project-ID", "desktop")
 		r.Header.Set("X-Device-ID", dev2)
 		r.Header.Set("Authorization", "Bearer "+tok1)
@@ -655,7 +661,7 @@ func TestOrganizationAndDepartmentHeatmapP1P2(t *testing.T) {
 			r.Header.Set("X-Device-ID", fmt.Sprintf("%032x", 90+i))
 		}
 		checkDesktopResponse(t, f.request("POST", "/api/v1/profile", `{"deploymentMode":"mobile","channel":"beta","version":"0.6.2","os":"android","osVersion":"15","arch":"unknown"}`, "", headers), 204)
-		checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", `{"consent":true}`, "", func(r *http.Request) {
+		checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", "", "", func(r *http.Request) {
 			headers(r)
 			r.Header.Set("Authorization", "Bearer "+tok)
 		}), 200)
@@ -718,7 +724,7 @@ func TestOrganizationAndDepartmentHeatmapP1P2(t *testing.T) {
 	// U03 (1 of 2 members in D20) reports work-panel=4, kanban=0, omits plugins -> partial coverage in D20!
 	dev3 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4"
 	tok3 := mintSSOToken(t, key, day18, "emp-03", "顾远")
-	checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", `{"consent":true}`, "", func(r *http.Request) {
+	checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", "", "", func(r *http.Request) {
 		r.Header.Set("X-Project-ID", "desktop")
 		r.Header.Set("X-Device-ID", dev3)
 		r.Header.Set("Authorization", "Bearer "+tok3)
@@ -736,14 +742,14 @@ func TestOrganizationAndDepartmentHeatmapP1P2(t *testing.T) {
 
 	// 8. Shared device account switch on dev2: U02 signs in, ending U01's binding on dev2!
 	tok2d21 := mintSSOToken(t, key, day21, "emp-02", "林青")
-	checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", `{"consent":true}`, "", func(r *http.Request) {
+	checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", "", "", func(r *http.Request) {
 		r.Header.Set("X-Project-ID", "desktop")
 		r.Header.Set("X-Device-ID", dev2)
 		r.Header.Set("Authorization", "Bearer "+tok2d21)
 	}), 200)
 	// U01 can no longer report org usage from dev2!
 	sendOrgUsage(dev2, tok1d21, `{"batchId":"00000000000000000000000000000015","day":"2026-12-21","deploymentMode":"desktop_bundled","version":"0.6.2","desktopVersion":"0.6.2","os":"win32","osVersion":"10.0.26100","arch":"x64","supportedFeatures":["work-panel"],"features":{"work-panel":1}}`, 403)
-	// Consent revocation on dev3 via DELETE /api/v1/org/binding stops future org usage.
+	// Unbinding dev3 via DELETE /api/v1/org/binding stops future org usage.
 	tok3d21 := mintSSOToken(t, key, day21, "emp-03", "顾远")
 	checkDesktopResponse(t, f.request("DELETE", "/api/v1/org/binding", "", "", func(r *http.Request) {
 		r.Header.Set("X-Project-ID", "desktop")
@@ -834,7 +840,7 @@ func TestOrganizationAndDepartmentHeatmapP1P2(t *testing.T) {
 	// 10. Unmatched SSO subject submits org usage -> appears in __unknown__ attribution row!
 	devUnk := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa9"
 	tokUnk := mintSSOToken(t, key, f.now, "external-unknown", "External")
-	checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", `{"consent":true}`, "", func(r *http.Request) {
+	checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", "", "", func(r *http.Request) {
 		r.Header.Set("X-Project-ID", "desktop")
 		r.Header.Set("X-Device-ID", devUnk)
 		r.Header.Set("Authorization", "Bearer "+tokUnk)
@@ -850,7 +856,7 @@ func TestOrganizationAndDepartmentHeatmapP1P2(t *testing.T) {
 	// 11. Deactivating U01 closes active binding and blocks subsequent SSO binding & org usage!
 	postImport("commit", "", "user_id,name,department_id,sso_subject,status\nU01,林青,D12,emp-01,inactive\n", 200)
 	tok1Now := mintSSOToken(t, key, f.now, "emp-01", "林青")
-	checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", `{"consent":true}`, "", func(r *http.Request) {
+	checkDesktopResponse(t, f.request("POST", "/api/v1/org/binding", "", "", func(r *http.Request) {
 		r.Header.Set("X-Project-ID", "desktop")
 		r.Header.Set("X-Device-ID", devEarly)
 		r.Header.Set("Authorization", "Bearer "+tok1Now)
