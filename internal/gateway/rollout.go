@@ -76,7 +76,7 @@ func (h *Hub) manageRollout(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if r.Method == "GET" {
 		if view == "key" {
-			writeJSON(w, 200, map[string][]byte{"publicKey": h.rollout.PublicKey()})
+			writeJSON(w, 200, map[string]any{"publicKey": h.rollout.PublicKey(), "jwk": h.rollout.JWK()})
 			return
 		}
 		if view == "quality" {

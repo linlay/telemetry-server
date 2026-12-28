@@ -89,7 +89,7 @@
 - **功能开关灰度（Feature Flags）**：支持按通道（`stable` / `beta` / `canary` / `internal`）、OS、版本区间、运行形态、内测账号白名单及稳定哈希百分比（`hash(flag + device_id) % 100`）渐进放量。
 - **版本通道元数据（Release Channels）**：按通道发布推荐版本号、更新日志、外部下载 URL 与安装包 SHA-256（仅下发元信息，更新决定权完全交由客户端与用户）。
 - **安全与回滚机制**：
-  - 每次发布或回滚生成不可变快照版本号，通过 **Ed25519 私钥签名**，客户端内置公钥验签防篡改。
+  - 每次发布或回滚生成不可变快照版本号，通过 **Ed25519 私钥签名**，客户端从构建指定的 HTTPS 地址取公钥验签。
   - 支持管理台 **Dry-run 模拟命中测试**、**一键回滚上一快照**，所有发布变更强制写入操作审计日志。
 - **质量联动**：灰度开关和通道版本页面直接关联展示该版本的 **Error 异常数/致命率** 与 **Feedback 反馈数**，辅助判断是否继续放量或回退。
 
@@ -246,7 +246,7 @@ internal/
 请把 [usage.json](../contracts/v1/usage.json) 的日期替换为昨天的 UTC 日期。模块计数、工具成败与耗时分布、升级漏斗的[字段约束及统计口径](02-api.md#按日使用汇总)与管理台一致。
 
 #### 灰度与通道拉取（`POST /api/v1/rollout`）
-使用 [rollout.json](../contracts/v1/rollout.json) 的最小上下文，建议每次附加新的随机 nonce。可选登录 Access Token用于匹配内测名单。预置验签公钥后，使用 [verify-rollout.mjs](../contracts/v1/verify-rollout.mjs) 验证实际返回的决策。签名覆盖项目、快照号、请求摘要、评估时间、过期时间、开关和可选更新元数据。完整流程见[只读灰度与版本通道](02-api.md#只读灰度与版本通道)。
+使用 [rollout.json](../contracts/v1/rollout.json) 的最小上下文，建议每次附加新的随机 nonce。可选登录 Access Token用于匹配内测名单。独立审计工具预置验签公钥后，使用 [verify-rollout.mjs](../contracts/v1/verify-rollout.mjs) 验证实际返回的决策。签名覆盖项目、快照号、请求摘要、评估时间、过期时间、开关和可选更新元数据。完整流程见[只读灰度与版本通道](02-api.md#只读灰度与版本通道)。
 
 ### 4.3 管理台 API 扩展（`/admin/*`）
 沿用现有同源 JSON + HttpOnly Strict Cookie 会话与管理员/单项目只读成员鉴权：

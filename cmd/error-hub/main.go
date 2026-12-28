@@ -33,6 +33,7 @@ func main() {
 	} else if _, err := os.Stat("projects.yml"); !errors.Is(err, os.ErrNotExist) {
 		cfg.ProjectsFile = "projects.yml"
 	}
+	cfg.SigningArchive = os.Getenv("TELEMETRY_SIGNING_ARCHIVE_JWKS")
 	cfg.SigningKey = os.Getenv("TELEMETRY_SIGNING_KEY")
 	cfg.SSOIssuer = os.Getenv("TELEMETRY_SSO_ISSUER")
 	cfg.SSOAudience = os.Getenv("TELEMETRY_SSO_AUDIENCE")
