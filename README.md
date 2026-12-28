@@ -91,6 +91,7 @@ make build
 | `TELEMETRY_SSO_ISSUER` | 空 | 受信任的签发者，须与令牌中的 `iss` 完全一致 |
 | `TELEMETRY_SSO_AUDIENCE` | 空 | SSO Access Token 中允许此部署使用的受众 |
 | `TELEMETRY_SSO_PUBLIC_KEY` | 空 | RSA 公钥 PEM 文件路径，至少 2048 位。容器需只读挂载公钥 |
+| `TELEMETRY_SIGNING_ARCHIVE_JWKS` | 空 | 历史快照验签公钥集合的本地路径，换钥时只读挂载，首次部署可省略 |
 | `TELEMETRY_SIGNING_KEY` | 空 | 用于 Ed25519 签名的 PKCS#8 PEM 私钥文件路径。留空可编辑和模拟，禁止签名发布、回滚和客户端拉取 |
 
 服务入口为 `bin/telemetry`。部署时只读取 `TELEMETRY_*` 上报配置。Compose 端口使用 `TELEMETRY_PORT`，直接启动用 `ADDR`。
@@ -113,9 +114,29 @@ services:
       - /etc/telemetry/signing.pem:/run/secrets/telemetry-signing.pem:ro
 ```
 
-3. 在“灰度测试”或“接入说明”复制 Base64 验签公钥，通过可信构建流程预置到接收端。新建开关默认 0%，例如选择 beta 和 macOS，设置 20%，填入最低版本 0.6.0 后保存。模拟时输入测试安装标识，放量比例从 20% 增至 50% 后原先命中的安装仍然命中。
+3. 管理员调用 `GET /admin/rollout/key`，核对并发布返回的 `jwk`。未配私钥时该值为 null，`publicKey` 仍供管理台和独立审计使用。新建开关默认 0%，例如选择 beta 和 macOS，设置 20%，填入最低版本 0.6.0 后保存。模拟时输入测试安装标识，放量比例从 20% 增至 50% 后原先命中的安装仍然命中。
 4. 可在版本通道填写高于当前版本的推荐版本、说明、HTTPS 地址和安装包 SHA-256。模拟只用已保存的草稿。发布会替换该项目全部线上配置，成功后才切换内存快照。回滚将上一版重新签发为下一版本，草稿保持不变。再次发布前请核对差异。
-5. 每个数据目录只运行一个实例。配置私钥时，启动先验证每个项目最新快照。签名不匹配会停止启动，请恢复匹配的密钥和数据备份。未配置私钥时其余模块可独立运行。部署后请持续保留原密钥，当前未提供自动轮换。
+5. 每个数据目录只运行一个实例。配置私钥时，启动先验证每个项目最新快照。签名不匹配会停止启动，请恢复匹配的密钥和数据备份。未配置私钥时其余模块可独立运行。
+
+### 首次发布公钥
+
+部署新版服务端并登录管理台后，在同源浏览器控制台执行以下只读请求，项目名按实际配置替换。复制输出的 JSON 保存为 `rollout.json`，只发布这个文件，不上传私钥、Cookie 或整个接口响应。
+
+```js
+const response = await fetch("/admin/rollout/key", { headers: { "X-Project-ID": "desktop" } })
+const { jwk } = await response.json()
+if (!response.ok || !jwk) throw Error("请检查管理员权限、服务版本及签名私钥配置")
+console.log(JSON.stringify({ keys: [jwk] }, null, 2))
+```
+
+例如将文件放在静态站点根目录下的 `zenmind/prod/rollout.json`，访问地址就是该站点的 HTTPS 域名加 `/zenmind/prod/rollout.json`。用 `curl -i "$URL"` 核对直接返回 200、JSON 正文和原始 kid。将该完整地址填入桌面 `telemetry.rolloutJwksUrl` 与手机 `report.rollout.jwksUrl`。每套独立签名的环境分别发布。
+
+### 换钥与回退
+
+- 保持 A 签名。把公开对象放入 `{"keys":[…]}`，从官网或 CDN 独立授权的 HTTPS 地址匿名直出，禁止重定向，文件不超过 32 KiB。禁止 Telemetry 写入。两端按品牌、环境固定同一地址，随新版环境包同步发布。
+- 每项只含 `kty=OKP`、`crv=Ed25519`、`x`（32 字节公钥的无填充 Base64URL）和 `kid`（原始公钥的 SHA-256 小写十六进制）。从准备环境取得 B，确认线上已能读到 A+B。预留客户端缓存刷新时间，确认旧版退回默认行为可接受，并安排审计工具换钥。
+- 存档也放 A+B，用 Compose 覆盖文件只读挂载并设置容器内路径。切 B 后重启并发布快照。启动和规则回滚先验当前公钥，再验存档。规则回滚仍用当前私钥签发。切回 A 时保留双钥存档并重启。
+- 回退窗口结束后从线上移除 A，客户端成功刷新时撤销旧决策。存档保留历史快照需要的公钥。泄露时立即撤销，不等双钥窗口，离线设备不会即时收到变更。
 
 ## 容器运行
 
@@ -139,3 +160,5 @@ docker compose exec error-hub cat /data/initial-password.txt
 - `make test` 运行 Go 竞态测试和静态检查。`make check` 还会构建并运行真实浏览器回归。测试使用临时目录和独立端口。
 - macOS 优先使用已安装的 Chrome。也可以设置 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`，或在已安装依赖的 `telemetry-website` 中执行 `npx playwright install chromium`。
 - 分开调试时，在 `telemetry-server` 中执行 `go run ./cmd/error-hub` 启动 API。在另一个终端进入 `telemetry-website`，运行 `npm ci` 和 `npm run dev`。Vite 将请求转发至本机 8188。请使用独立的开发数据目录。
+
+本轮 `make test` 通过，覆盖双向换钥重启、历史回滚、禁用签名和非法存档。隔离联调中，桌面与手机均通过 A → B → A 三次签发和原审计脚本复核。网络使用模拟响应。两份 Compose 已核对变量，容器启动、静态发布与真机待验。

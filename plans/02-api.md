@@ -48,7 +48,7 @@
 | `error` | `events` | Desktop 主进程自动投递 desktop、webclient、platform 三个项目的异常 |
 | `usage` | `usage` | Desktop 按环境配置自动汇总使用情况，仅提交已结束的 UTC 日 |
 | `feedback` | `feedback` | 用户主动提交，附带环境快照需另行确认 |
-| `rollout` | `rollout` | 构建已预置验签公钥时，检查更新可请求灰度决策 |
+| `rollout` | `rollout` | 环境包已指定公钥地址时，检查更新可请求灰度决策 |
 
 **账号关联**　`POST /api/v1/profile` 只发送设备画像。登录、恢复或切换账号后，客户端用同一上报设备标识发送一次空请求体的绑定请求。账号由服务端验签取得，禁止自报身份、查询参数和任何请求体。退出登录不发送解绑请求。
 
@@ -71,7 +71,7 @@ Desktop 三个异常来源共用上报专用的安装标识，Mobile 独立生�
 
 构建时指定 `TELEMETRY_SSO_AUDIENCE`，投递时按接口检查受众与权限，仅向各自已核验的目标发送，不跟随重定向。Hub 配置 `TELEMETRY_SSO_ISSUER`、`TELEMETRY_SSO_AUDIENCE` 和 `TELEMETRY_SSO_PUBLIC_KEY`，验证 RS256 签名、`typ=at+jwt`、iss、aud、sub、iat、exp 和 scope。固定客户端复用普通登录 Access Token，不接受带 project_id 的专票。异常、反馈、灰度和设备绑定统一要求 telemetry。画像和汇总不附账号凭据。管理员可以查询账号 ID 和事件发生时上报凭据中的姓名。自定义项目保持原有项目鉴权。
 
-两个客户端构建时通过 `TELEMETRY_ROLLOUT_PUBLIC_KEY` 预置本部署的 Ed25519 原始 32 字节公钥（标准 Base64）。请求带随机 nonce，签名、请求摘要、项目、快照版本或时效检查失败时仅使用同目标、账号、安装和版本的有效缓存，否则使用默认行为。Desktop 的 updates 和发布条件仅限制已验证的更新，Mobile 的 feedback 控制反馈入口，默认均启用。
+桌面 `telemetry.rolloutJwksUrl` 和手机 `report.rollout.jwksUrl` 指向同一部署的[公钥集合](../README.md#换钥与回退)。仅在 200 后按外层 kid 选钥，验签后核对正文 kid。请求带随机 nonce，签名、请求摘要、项目、快照版本或时效检查失败时仅使用同目标、账号、安装和版本的有效缓存，否则使用默认行为。Desktop 的 updates 和发布条件仅限制已验证的更新，Mobile 的 feedback 控制反馈入口，默认均启用。
 
 ## 环境画像
 
@@ -112,7 +112,7 @@ Desktop 三个异常来源共用上报专用的安装标识，Mobile 独立生�
 
 `POST /api/v1/rollout` 发送 [rollout.json](../contracts/v1/rollout.json)，与使用汇总有相同的大小和独立限流。可额外发送每次新生成的 32 位小写十六进制随机 `nonce`，建议所有接收端使用。客户端需要 `X-Device-ID`，账号定向使用具备 `telemetry` 权限的登录 Access Token。账号只取验签后的 `sub`。服务项目使用 `X-Instance-ID` 和项目令牌，限独立 Linux。禁止携带管理会话和自报账号。
 
-响应为 `200`，未发布时返回 `404`，未启用签名时返回 `503`。不要依据未验签的顶层字段执行任何操作。参见[可运行的 Node.js 验签函数](../contracts/v1/verify-rollout.mjs)。以下示例中 publicKey 由构建时独立预置，body 与实际发送的 UTF-8 正文逐字节相同。
+响应为 `200`，未发布时返回 `404`，未启用签名时返回 `503`。不要依据未验签的顶层字段执行任何操作。参见[可运行的 Node.js 验签函数](../contracts/v1/verify-rollout.mjs)。以下独立审计示例的 publicKey 由运维提供，body 与实际发送的 UTF-8 正文逐字节相同。
 
 ```js
 import { verifyRollout } from "./verify-rollout.mjs"
@@ -164,7 +164,7 @@ const enabled = decision.flags["new-work-panel"] === true
 | `GET /admin/feedback/{id}`、`GET /admin/feedback/{id}/history` | 管理员查看本项目反馈详情和最近 100 次状态变化 |
 | `PUT /admin/feedback/{id}` | 管理员提交 `{"status":"planned"}`，状态取 open、triaged、planned、resolved、closed，重复设置相同状态不产生历史 |
 | `GET /admin/usage/summary`、`GET /admin/usage/modules` | 本项目使用汇总或仅模块与安装日，详见上文 |
-| `GET /admin/rollout/status`、`GET /admin/rollout/key` | 管理员查看草稿、线上配置、最近 50 次发布和修订号，或仅查看验签公钥 |
+| `GET /admin/rollout/status`、`GET /admin/rollout/key` | 管理员查看草稿、线上配置、最近 50 次发布和修订号，或查看 publicKey 和 jwk |
 | `GET /admin/rollout/quality?version=0.6.0` | 本项目近 30 天保留的该版本异常数、致命异常数和有对应版本快照的反馈数 |
 | `GET /admin/rollout/flags`、`GET /admin/rollout/channels` | 开关或通道草稿列表。相同路径支持 PUT 保存和 DELETE 删除 |
 | `POST /admin/rollout/simulate`、`POST /admin/rollout/publish`、`POST /admin/rollout/rollback` | 模拟草稿、发布全部草稿或恢复上一版。仅管理员可用 |

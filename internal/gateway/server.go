@@ -30,6 +30,7 @@ import (
 type Config struct {
 	AllowedHosts                     []string
 	Dir, InitialPassword, SigningKey string
+	SigningArchive                   string
 	ProjectsFile                     string
 	Proxies                          []string
 	Secure                           bool
@@ -94,7 +95,7 @@ func Open(cfg Config) (*Hub, error) {
 	}
 	h := &Hub{db: db, reader: reader, cfg: cfg, projects: map[string]Project{}}
 	h.cfg.InitialPassword = ""
-	h.rollout, err = rollout.New(cfg.SigningKey, reader)
+	h.rollout, err = rollout.New(cfg.SigningKey, cfg.SigningArchive, reader)
 	if err != nil {
 		h.Close()
 		return nil, err

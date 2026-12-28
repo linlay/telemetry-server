@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -74,9 +75,20 @@ func TestRolloutLifecycle(t *testing.T) {
 	send("PUT", "flags", flag(true), 204)
 	send("POST", "publish", map[string]any{}, 503)
 	pull(503)
+	getKey := func() string { return checkDesktopResponse(t, f.request("GET", adminPath+"key", "", "admin"), 200) }
+	if !strings.Contains(getKey(), `"jwk":null`) {
+		t.Fatal("disabled key")
+	}
 	var err error
-	if f.hub.rollout, err = rollout.New(path, f.hub.reader); err != nil {
+	if f.hub.rollout, err = rollout.New(path, "", f.hub.reader); err != nil {
 		t.Fatal(err)
+	}
+	var exported struct {
+		PublicKey []byte
+		JWK       rollout.JWK
+	}
+	if json.Unmarshal([]byte(getKey()), &exported) != nil || !pub.Equal(ed25519.PublicKey(exported.PublicKey)) || exported.JWK != expectedJWK(pub) {
+		t.Fatal(exported)
 	}
 	pull(404)
 	for _, bad := range []string{`"subject":"me"`, `"channel":"stable"`, `"brand":"x"`, `"nonce":"bad"`} {
@@ -115,7 +127,7 @@ func TestRolloutLifecycle(t *testing.T) {
 		}
 		var d rollout.Decision
 		sum := sha256.Sum256([]byte(f.sample.DeviceID + "\x00" + context))
-		if json.Unmarshal(res.Payload, &d) != nil || d.RequestHash != hex.EncodeToString(sum[:]) || d.Project != f.project || d.Version != version || d.Flags["new-panel"] != enabled || d.Release == nil || d.Release.URL != artifact["url"] || d.Expires <= d.At {
+		if json.Unmarshal(res.Payload, &d) != nil || d.Kid != res.Kid || d.Kid != expectedJWK(pub).Kid || d.RequestHash != hex.EncodeToString(sum[:]) || d.Project != f.project || d.Version != version || d.Flags["new-panel"] != enabled || d.Release == nil || d.Release.URL != artifact["url"] || d.Expires <= d.At {
 			t.Fatal(d)
 		}
 	}
@@ -168,12 +180,62 @@ func TestRolloutLifecycle(t *testing.T) {
 		t.Fatal("draft not deleted")
 	}
 	check(3, true)
-	if _, err = db.Exec("UPDATE rollout_snapshot SET signature=zeroblob(64) WHERE version=3"); err != nil {
+	pathB, pubB := signingKey(t)
+	archive := filepath.Join(t.TempDir(), "keys.json")
+	write := func(keys ...any) {
+		data, _ := json.Marshal(map[string]any{"keys": keys})
+		if err := os.WriteFile(archive, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b := expectedJWK(pub), expectedJWK(pubB)
+	padded, wrongType := b, b
+	padded.X += "="
+	wrongType.Kty = "EC"
+	for _, bad := range []any{a, padded, wrongType, map[string]string{"kty": "OKP", "crv": "Ed25519", "x": b.X, "kid": b.Kid, "d": "private"}} {
+		write(a, bad)
+		if _, err := rollout.New(path, archive, f.hub.reader); err == nil {
+			t.Fatal("bad archive accepted")
+		}
+	}
+	write(b)
+	if _, err := rollout.New(pathB, archive, f.hub.reader); err != rollout.ErrSnapshot {
+		t.Fatal("missing historical key", err)
+	}
+	write(a, b)
+	cfg.SigningArchive = archive
+	restart := func(key string) {
+		cfg.SigningKey = key
+		h, err := Open(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { h.Close() })
+		f.handler = h.Handler()
+	}
+	pubA := pub
+	pub = pubB
+	restart(pathB)
+	check(3, true)
+	send("POST", "publish", map[string]any{}, 200)
+	check(4, false)
+	send("POST", "rollback", map[string]any{}, 200)
+	check(5, true)
+	pub = pubA
+	restart(path)
+	check(5, true)
+	send("POST", "rollback", map[string]any{}, 200)
+	check(6, false)
+	if _, err = db.Exec("UPDATE rollout_snapshot SET signature=zeroblob(64) WHERE version=6"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = rollout.New(path, f.hub.reader); err != rollout.ErrSnapshot {
+	if _, err = rollout.New(path, archive, f.hub.reader); err != rollout.ErrSnapshot {
 		t.Fatal("invalid signature accepted", err)
 	}
+}
+
+func expectedJWK(pub ed25519.PublicKey) rollout.JWK {
+	return rollout.JWK{Kty: "OKP", Crv: "Ed25519", Kid: fmt.Sprintf("%x", sha256.Sum256(pub)), X: base64.RawURLEncoding.EncodeToString(pub)}
 }
 
 func TestRolloutQuality(t *testing.T) {
@@ -193,7 +255,7 @@ func TestRolloutQuality(t *testing.T) {
 	if _, err := f.hub.db.Exec("INSERT INTO sessions VALUES(?,?,?)", hash("reader"), "reader", int64(4102444800)); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"status", "quality?version=0.6.0", "flags", "channels"} {
+	for _, path := range []string{"key", "status", "quality?version=0.6.0", "flags", "channels"} {
 		checkDesktopResponse(t, f.request("GET", "/admin/rollout/"+path, "", "reader"), 403)
 	}
 	checkDesktopResponse(t, f.request("POST", "/admin/rollout/publish", "{}", "reader"), 403)
@@ -238,7 +300,7 @@ func TestLinuxUsageAndRollout(t *testing.T) {
 func TestRolloutVerifiedSubject(t *testing.T) {
 	f := newErrorFixture(t)
 	path, _ := signingKey(t)
-	m, err := rollout.New(path, f.hub.reader)
+	m, err := rollout.New(path, "", f.hub.reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +355,7 @@ func TestRolloutHistoryLimitAndExampleDrafts(t *testing.T) {
 	f := newErrorFixture(t)
 	ctx := t.Context()
 	key, _ := signingKey(t)
-	m, err := rollout.New(key, f.hub.reader)
+	m, err := rollout.New(key, "", f.hub.reader)
 	if err != nil {
 		t.Fatal(err)
 	}

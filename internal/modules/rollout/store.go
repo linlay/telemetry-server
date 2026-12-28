@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -42,14 +43,56 @@ type Status struct {
 	PublicKey []byte    `json:"publicKey"`
 	Revision  string    `json:"revision"`
 }
+type JWK struct {
+	Kty string `json:"kty"`
+	Crv string `json:"crv"`
+	Kid string `json:"kid"`
+	X   string `json:"x"`
+}
+
+func publicJWK(pub ed25519.PublicKey) JWK {
+	return JWK{"OKP", "Ed25519", fmt.Sprintf("%x", sha256.Sum256(pub)), base64.RawURLEncoding.EncodeToString(pub)}
+}
+
 type Manager struct {
+	jwk     *JWK
+	archive map[string]ed25519.PublicKey
 	key     ed25519.PrivateKey
 	pub     ed25519.PublicKey
 	changes sync.Mutex
 	latest  sync.Map // project ID -> immutable *Snapshot
 }
 
-func New(path string, db *sql.DB) (*Manager, error) {
+func (m *Manager) JWK() *JWK { return m.jwk }
+
+func (m *Manager) loadArchive(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var set struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if platform.ExactObject(data, "keys", &set) != nil || set.Keys == nil {
+		return errors.New("invalid signing archive JWKS")
+	}
+	m.archive = make(map[string]ed25519.PublicKey)
+	for _, raw := range set.Keys {
+		var j JWK
+		if platform.ExactObject(raw, "kty crv kid x", &j) != nil {
+			return errors.New("invalid signing archive entry")
+		}
+		pub, err := base64.RawURLEncoding.DecodeString(j.X)
+		if err != nil || len(pub) != ed25519.PublicKeySize || publicJWK(pub) != j || m.archive[j.Kid] != nil {
+			return errors.New("invalid or duplicate signing archive key")
+		}
+		m.archive[j.Kid] = pub
+	}
+	delete(m.archive, m.jwk.Kid)
+	return nil
+}
+
+func New(path, archive string, db *sql.DB) (*Manager, error) {
 	m := &Manager{}
 	if path == "" {
 		return m, nil
@@ -69,6 +112,13 @@ func New(path string, db *sql.DB) (*Manager, error) {
 	}
 	m.key = key
 	m.pub = key.Public().(ed25519.PublicKey)
+	jwk := publicJWK(m.pub)
+	m.jwk = &jwk
+	if archive != "" {
+		if err := m.loadArchive(archive); err != nil {
+			return nil, err
+		}
+	}
 	rows, err := db.Query("SELECT project_id,version,payload,signature FROM rollout_snapshot WHERE (project_id,version) IN (SELECT project_id,max(version) FROM rollout_snapshot GROUP BY project_id)")
 	if err != nil {
 		return nil, err
@@ -92,7 +142,16 @@ func New(path string, db *sql.DB) (*Manager, error) {
 
 func (m *Manager) verified(project string, version int, payload, sig []byte) (*Snapshot, error) {
 	var s Snapshot
-	if !ed25519.Verify(m.pub, payload, sig) || json.Unmarshal(payload, &s) != nil || s.Project != project || s.Version != version {
+	valid := ed25519.Verify(m.pub, payload, sig)
+	if !valid {
+		for _, pub := range m.archive {
+			if ed25519.Verify(pub, payload, sig) {
+				valid = true
+				break
+			}
+		}
+	}
+	if !valid || json.Unmarshal(payload, &s) != nil || s.Project != project || s.Version != version {
 		return nil, ErrSnapshot
 	}
 	return &s, nil
@@ -121,6 +180,7 @@ func (m *Manager) Active(project string) int {
 }
 
 type Decision struct {
+	Kid         string `json:"kid"`
 	Project     string `json:"projectId"`
 	Version     int    `json:"snapshotVersion"`
 	At          int64  `json:"evaluatedAt"`
@@ -145,7 +205,7 @@ func (m *Manager) Serve(project, alias, device, subject string, c Context, body 
 		return Signed{}, sql.ErrNoRows
 	}
 	sum := sha256.Sum256([]byte(device + "\x00" + string(body)))
-	d := Decision{alias, s.Version, now.UnixMilli(), now.Add(15 * time.Minute).UnixMilli(), hex.EncodeToString(sum[:]), s.Evaluate(project, device, subject, c)}
+	d := Decision{m.jwk.Kid, alias, s.Version, now.UnixMilli(), now.Add(15 * time.Minute).UnixMilli(), hex.EncodeToString(sum[:]), s.Evaluate(project, device, subject, c)}
 	payload, err := json.Marshal(d)
 	if err != nil {
 		return Signed{}, err
