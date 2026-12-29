@@ -27,9 +27,6 @@ func Bind(ctx context.Context, db *sql.DB, project, deviceID, issuer, subject st
 	if !validClaim(issuer) || !validClaim(subject) {
 		return BindOutcome{}, platform.ErrInvalidJSON
 	}
-	digest := DeviceDigest(project, deviceID)
-	stamp := now.UTC().UnixMilli()
-
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return BindOutcome{}, err
@@ -44,31 +41,57 @@ func Bind(ctx context.Context, db *sql.DB, project, deviceID, issuer, subject st
 	if err == nil && status == "inactive" {
 		return BindOutcome{}, ErrUserInactive
 	}
-	matched := err == nil
+	if saveErr := commitBinding(ctx, tx, project, DeviceDigest(project, deviceID), issuer, subject, "sso", now); saveErr != nil {
+		return BindOutcome{}, saveErr
+	}
+	return BindOutcome{Bound: true, Matched: err == nil, UserID: userID}, nil
+}
 
+// BindStaffno records attribution only. Never reveal whether the device or employee exists.
+func BindStaffno(ctx context.Context, db *sql.DB, project, deviceID, staffno string, now time.Time) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	digest := DeviceDigest(project, deviceID)
+	var issuer, subject string
+	err = tx.QueryRowContext(ctx, `SELECT sso_issuer,sso_subject FROM org_user WHERE id=? AND status='active'
+ AND EXISTS (SELECT 1 FROM client_profile WHERE project_id=? AND device_hash=?)`, staffno, project, digest).Scan(&issuer, &subject)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return commitBinding(ctx, tx, project, digest, issuer, subject, "staffno", now)
+}
+
+func commitBinding(ctx context.Context, tx *sql.Tx, project string, digest []byte, issuer, subject, source string, now time.Time) error {
+	stamp := now.UTC().UnixMilli()
 	var activeSeq int64
-	var curIssuer, curSubject string
-	err = tx.QueryRowContext(ctx, `SELECT seq,sso_issuer,sso_subject FROM installation_binding
- WHERE project_id=? AND device_hash=? AND unbound_at IS NULL`, project, digest).Scan(&activeSeq, &curIssuer, &curSubject)
+	var curIssuer, curSubject, curSource string
+	err := tx.QueryRowContext(ctx, `SELECT seq,sso_issuer,sso_subject,source FROM installation_binding
+ WHERE project_id=? AND device_hash=? AND unbound_at IS NULL`, project, digest).Scan(&activeSeq, &curIssuer, &curSubject, &curSource)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return BindOutcome{}, err
+		return err
 	}
 	if err == nil {
-		if curIssuer == issuer && curSubject == subject {
-			return BindOutcome{Bound: true, Matched: matched, UserID: userID}, tx.Commit()
+		if source == "staffno" && curSource != "staffno" {
+			return nil
+		}
+		if source == curSource && curIssuer == issuer && curSubject == subject {
+			return nil
 		}
 		if _, err = tx.ExecContext(ctx, "UPDATE installation_binding SET unbound_at=? WHERE seq=?", stamp, activeSeq); err != nil {
-			return BindOutcome{}, err
+			return err
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO installation_binding(project_id,device_hash,sso_issuer,sso_subject,source,bound_at,unbound_at)
- VALUES(?,?,?,?,'sso',?,NULL)`, project, digest, issuer, subject, stamp); err != nil {
-		return BindOutcome{}, err
+ VALUES(?,?,?,?,?,?,NULL)`, project, digest, issuer, subject, source, stamp); err != nil {
+		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return BindOutcome{}, err
-	}
-	return BindOutcome{Bound: true, Matched: matched, UserID: userID}, nil
+	return tx.Commit()
 }
 
 // Unbind ends the active binding for a verified SSO identity on an installation.

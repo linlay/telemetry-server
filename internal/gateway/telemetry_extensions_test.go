@@ -536,6 +536,58 @@ func TestVersionQualityP1(t *testing.T) {
 	}
 }
 
+func TestDesktopStaffnoBinding(t *testing.T) {
+	f, key := newSSOEnv(t)
+	db, issuer := f.hub.db, f.hub.cfg.SSOIssuer
+	res, err := org.Import(t.Context(), db, "admin", issuer, "commit", "department_id,parent_id,name\nD,,Team\n",
+		"user_id,name,department_id,sso_subject,status\n001,A,D,one,active\n002,B,D,two,active\n003,C,D,three,inactive\n", f.now)
+	if err != nil || !res.Committed {
+		t.Fatal(err, res.Errors)
+	}
+	device := func(r *http.Request) { r.Header.Set("X-Device-ID", strings.Repeat("a", 32)) }
+	signed := func(r *http.Request) {
+		r.Header.Set("Authorization", "Bearer "+mintSSOToken(t, key, f.now, "two", "B"))
+	}
+	post := func(body string, want int, headers ...func(*http.Request)) {
+		t.Helper()
+		rec := f.request("POST", "/api/v1/org/binding", body, "", append([]func(*http.Request){device}, headers...)...)
+		if checkDesktopResponse(t, rec, want) != "" && want == 204 {
+			t.Fatal("staff number lookup leaked a result")
+		}
+	}
+	const first, second = `{"staffno":"001"}`, `{"staffno":"002"}`
+	post(first, 400)
+	f.hub.cfg.DesktopStaffnoBinding = true
+	post(first, 204) // no profile
+	checkDesktopResponse(t, f.request("POST", "/api/v1/profile", contract(t, "profile"), "", device), 204)
+	for _, bad := range []string{`{}`, `{"staffno":1}`, `{"staffno":"001","name":"A"}`, `{"staffno":"001","staffno":"002"}`} {
+		post(bad, 400)
+	}
+	post(first, 400, signed)
+	post(first, 400, func(r *http.Request) { r.Header.Set("Authorization", "Bearer invalid") })
+	post(first, 400, func(r *http.Request) { r.Header.Set("Cookie", "session=test") })
+	post(first, 400, func(r *http.Request) { r.Header.Set("X-Project-ID", "mobile") })
+	post(`{"staffno":"one"}`, 204) // subject is not the employee ID
+	post(`{"staffno":"003"}`, 204)
+	if count(t, db, "SELECT count(*) FROM installation_binding") != 0 {
+		t.Fatal("unexpected binding")
+	}
+	f.hub.cfg.SSOPublicKey = nil
+	post(first, 204)
+	post(first, 204)
+	post(second, 204)
+	f.hub.cfg.SSOPublicKey = &key.PublicKey
+	page := checkDesktopResponse(t, f.request("GET", "/admin/profiles/devices?departmentId=D", "", "admin"), 200)
+	if !strings.Contains(page, `"userId":"002"`) || count(t, db, "SELECT count(*) FROM installation_binding WHERE source='staffno' AND unbound_at IS NOT NULL") != 1 {
+		t.Fatal("expected one account switch and a matched device")
+	}
+	usage := `{"batchId":"00000000000000000000000000000011","day":"2026-12-24","deploymentMode":"desktop_bundled","version":"0.6.2","os":"win32","osVersion":"10","arch":"x64","supportedFeatures":["kanban"]}`
+	checkDesktopResponse(t, f.request("POST", "/api/v1/org/usage", usage, "", device, signed), 403)
+	post("", 200, signed)
+	post(first, 204)
+	checkDesktopResponse(t, f.request("POST", "/api/v1/org/usage", usage, "", device, signed), 204)
+}
+
 func TestOrganizationAndDepartmentHeatmapP1P2(t *testing.T) {
 	f, key := newSSOEnv(t)
 	t0 := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)

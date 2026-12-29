@@ -88,6 +88,7 @@ make build
 | `COOKIE_SECURE` | `false` | 使用 HTTPS 访问管理台时设为 `true` |
 | `TELEMETRY_ALLOWED_HOSTS` | 本机 | 所有 `/api/v1/` 请求的 Host 白名单。逗号分隔，显式端口必须一致。不配置时仅允许 localhost、127.0.0.1 和 [::1] |
 | `TRUSTED_PROXIES` | 空 | 逗号分隔的最后一跳代理 CIDR，仅信任会覆盖 `X-Real-IP` 的代理。直接访问时留空 |
+| `TELEMETRY_DESKTOP_STAFFNO_BINDING` | `false` | 仅获准的部署设为 `true` 并重建容器，允许已有画像的 Desktop 按在职员工编号自报归属。设回 `false` 并重建可停止接收。自报可伪造，只用于展示和统计，不能覆盖验签绑定或授权组织用量。 |
 | `TELEMETRY_SSO_ISSUER` | 空 | 受信任的签发者，须与令牌中的 `iss` 完全一致 |
 | `TELEMETRY_SSO_AUDIENCE` | 空 | SSO Access Token 中允许此部署使用的受众 |
 | `TELEMETRY_SSO_PUBLIC_KEY` | 空 | RSA 公钥 PEM 文件路径，至少 2048 位。容器需只读挂载公钥 |

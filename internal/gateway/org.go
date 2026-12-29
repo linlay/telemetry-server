@@ -21,8 +21,9 @@ func (h *Hub) collectOrgBinding(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "Collector not available")
 		return
 	}
-	// The verified bearer and device header are the complete binding request.
-	if p.Kind != "client" || r.ContentLength != 0 || r.URL.RawQuery != "" || r.URL.ForceQuery ||
+	deviceID := r.Header.Get("X-Device-ID")
+	if p.Kind != "client" || r.URL.RawQuery != "" || r.URL.ForceQuery ||
+		len(r.Header.Values("X-Device-ID")) != 1 || len(r.Header.Values("X-Instance-ID")) != 0 || !profile.ValidID.MatchString(deviceID) ||
 		len(r.Header.Values("Content-Encoding")) > 0 || !validReportHeaders(r, "X-Project-Name") ||
 		len(r.Header.Values("X-Environment")) != 0 || len(r.Header.Values("X-Brand")) != 0 {
 		telemetryError(w, platform.ErrInvalidJSON)
@@ -33,17 +34,34 @@ func (h *Hub) collectOrgBinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := g.reportNow()
+	if r.ContentLength != 0 {
+		if !h.cfg.DesktopStaffnoBinding || r.Method != http.MethodPost || r.Header.Get("X-Project-ID") != "desktop" ||
+			len(r.Header.Values("Authorization")) != 0 {
+			telemetryError(w, platform.ErrInvalidJSON)
+			return
+		}
+		body, ok := desktopBody(w, r, 1024)
+		if !ok {
+			return
+		}
+		var in struct{ Staffno string }
+		if platform.ExactObject(body, "staffno", &in) != nil || !org.IDPattern.MatchString(in.Staffno) {
+			telemetryError(w, platform.ErrInvalidJSON)
+			return
+		}
+		if err := org.BindStaffno(r.Context(), h.db, p.ID, deviceID, in.Staffno, now); err != nil {
+			storageFailure(w)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	account, ok := h.authorizeReport(w, r, p, "org:bind", now)
 	if !ok {
 		return
 	}
 	if account == nil {
 		invalidCredential(w)
-		return
-	}
-	deviceID := r.Header.Get("X-Device-ID")
-	if len(r.Header.Values("X-Device-ID")) != 1 || len(r.Header.Values("X-Instance-ID")) != 0 || !profile.ValidID.MatchString(deviceID) {
-		telemetryError(w, platform.ErrInvalidJSON)
 		return
 	}
 	if r.Method == http.MethodDelete {
