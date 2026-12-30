@@ -37,6 +37,7 @@ type Config struct {
 	UI                               fs.FS
 	SSOIssuer, SSOAudience           string
 	SSOPublicKey                     *rsa.PublicKey
+	DesktopStaffnoBinding            bool
 }
 type Gateway struct {
 	desktopErrors                                                                                   *desktoperrors.Store

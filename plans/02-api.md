@@ -50,7 +50,7 @@
 | `feedback` | `feedback` | 用户主动提交，附带环境快照需另行确认 |
 | `rollout` | `rollout` | 环境包已指定公钥地址时，检查更新可请求灰度决策 |
 
-**账号关联**　`POST /api/v1/profile` 只发送设备画像。登录、恢复或切换账号后，客户端用同一上报设备标识发送一次空请求体的绑定请求。账号由服务端验签取得，禁止自报身份、查询参数和任何请求体。退出登录不发送解绑请求。
+**账号关联**　`POST /api/v1/profile` 只发送设备画像。登录、恢复或切换账号后，用同一上报设备标识发送一次绑定请求，不带查询参数。退出登录不发送解绑请求。使用访问令牌验签时请求体必须为空。
 
 ```http
 POST /api/v1/org/binding HTTP/1.1
@@ -63,13 +63,15 @@ Content-Length: 0
 
 绑定成功返回 200。`bound=true` 表示设备已关联登录账号，`matched=true` 表示已在组织名册中找到该账号。未匹配时可稍后导入名册。重复绑定同一账号保持幂等，换号时结束之前的绑定。
 
+**工号自报**　仅开启 `TELEMETRY_DESKTOP_STAFFNO_BINDING` 的部署接受固定项目 `desktop` 用同一 POST 和设备头发送 `application/json` 正文 `{"staffno":"<员工编号>"}`。禁止携带 Authorization、Cookie 或其他身份字段。只按在职员工编号精确匹配，保留前导零。已有画像且没有验签绑定时记录自报归属。合法请求统一返回 204，不透露是否命中，需在管理台核对。自报可被伪造，不能用于 `org/usage`。验签失败不得改用自报。
+
 **核对网关**　一个域名即可提供全部五项能力。使用组织绑定时，除五个主接口外，反向代理还需转发同域的 `POST /api/v1/org/binding`，保留原始 Host 和 Authorization。健康检查 `GET /healthz` 仅验证服务和数据库连通性。若画像可达而绑定返回 HTML 403，先核对网关的路径和方法限制。若返回 JSON 错误 `Host not allowed`，核对 `TELEMETRY_ALLOWED_HOSTS`。
 
 **Desktop 配置与数据隔离**　画像和使用统计按环境分别启用。停用时清除对应待发数据，更换基址时丢弃旧目标的队列和灰度决策。排查启动后看不到设备的问题时，检查启动日志中的实际基址和 `device` 状态。当天的启动次数要到 UTC 日结束后才会随 `usage` 提交。
 
 Desktop 三个异常来源共用上报专用的安装标识，Mobile 独立生成并持久化随机安装标识。Desktop 异常队列最多保留 50 条、24 小时。入队时匿名的事件始终匿名。任务归属明确且发送时账号一致才读取当前登录凭据，退出或换号后原事件按安装标识匿名发送。
 
-构建时指定 `TELEMETRY_SSO_AUDIENCE`，投递时按接口检查受众与权限，仅向各自已核验的目标发送，不跟随重定向。Hub 配置 `TELEMETRY_SSO_ISSUER`、`TELEMETRY_SSO_AUDIENCE` 和 `TELEMETRY_SSO_PUBLIC_KEY`，验证 RS256 签名、`typ=at+jwt`、iss、aud、sub、iat、exp 和 scope。固定客户端复用普通登录 Access Token，不接受带 project_id 的专票。异常、反馈、灰度和设备绑定统一要求 telemetry。画像和汇总不附账号凭据。管理员可以查询账号 ID 和事件发生时上报凭据中的姓名。自定义项目保持原有项目鉴权。
+构建时指定 `TELEMETRY_SSO_AUDIENCE`，投递时按接口检查受众与权限，仅向各自已核验的目标发送，不跟随重定向。Hub 配置 `TELEMETRY_SSO_ISSUER`、`TELEMETRY_SSO_AUDIENCE` 和 `TELEMETRY_SSO_PUBLIC_KEY`，验证 RS256 签名、`typ=at+jwt`、iss、aud、sub、iat、exp 和 scope。固定客户端复用普通登录 Access Token，不接受带 project_id 的专票。异常、反馈、灰度和设备绑定使用访问令牌时统一要求 telemetry。画像和汇总不附账号凭据。管理员可以查询账号 ID 和事件发生时上报凭据中的姓名。自定义项目保持原有项目鉴权。
 
 桌面 `telemetry.rolloutJwksUrl` 和手机 `report.rollout.jwksUrl` 指向同一部署的[公钥集合](../README.md#换钥与回退)。仅在 200 后按外层 kid 选钥，验签后核对正文 kid。请求带随机 nonce，签名、请求摘要、项目、快照版本或时效检查失败时仅使用同目标、账号、安装和版本的有效缓存，否则使用默认行为。Desktop 的 updates 和发布条件仅限制已验证的更新，Mobile 的 feedback 控制反馈入口，默认均启用。
 

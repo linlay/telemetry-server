@@ -154,7 +154,7 @@ func SaveOrgUsage(ctx context.Context, db *sql.DB, project, deviceID, issuer, su
 	// Verify active binding for this exact SSO identity on this installation.
 	var bindingSeq int64
 	err = tx.QueryRowContext(ctx, `SELECT seq FROM installation_binding
- WHERE project_id=? AND device_hash=? AND sso_issuer=? AND sso_subject=? AND unbound_at IS NULL`,
+ WHERE project_id=? AND device_hash=? AND sso_issuer=? AND sso_subject=? AND source='sso' AND unbound_at IS NULL`,
 		project, digest, issuer, subject).Scan(&bindingSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrBindingRequired

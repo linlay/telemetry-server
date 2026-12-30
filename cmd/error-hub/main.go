@@ -35,6 +35,7 @@ func main() {
 	}
 	cfg.SigningArchive = os.Getenv("TELEMETRY_SIGNING_ARCHIVE_JWKS")
 	cfg.SigningKey = os.Getenv("TELEMETRY_SIGNING_KEY")
+	cfg.DesktopStaffnoBinding = os.Getenv("TELEMETRY_DESKTOP_STAFFNO_BINDING") == "true"
 	cfg.SSOIssuer = os.Getenv("TELEMETRY_SSO_ISSUER")
 	cfg.SSOAudience = os.Getenv("TELEMETRY_SSO_AUDIENCE")
 	if pemPath := os.Getenv("TELEMETRY_SSO_PUBLIC_KEY"); pemPath != "" || cfg.SSOIssuer != "" || cfg.SSOAudience != "" {
