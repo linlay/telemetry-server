@@ -48,6 +48,7 @@
 | `error` | `events` | Desktop 主进程自动投递 desktop、webclient、platform 三个项目的异常 |
 | `usage` | `usage` | Desktop 按环境配置自动汇总使用情况，仅提交已结束的 UTC 日 |
 | `feedback` | `feedback` | 用户主动提交，附带环境快照需另行确认 |
+| `notices` | `notices`、`notices/receipt` | 独立开关，与灰度共用构建时核准的公钥地址 |
 | `rollout` | `rollout` | 环境包已指定公钥地址时，检查更新可请求灰度决策 |
 
 **账号关联**　`POST /api/v1/profile` 只发送设备画像。登录、恢复或切换账号后，用同一上报设备标识发送一次绑定请求，不带查询参数。退出登录不发送解绑请求。使用访问令牌验签时请求体必须为空。
@@ -138,6 +139,19 @@ const enabled = decision.flags["new-work-panel"] === true
 - 规则数量为 1 至 10，规则间取并集，单条规则内所有条件均须满足。`percent` 必填，0 至 100 的整数。按项目、开关或通道及安装标识稳定分组。最小和最大版本均包含边界。每条规则最多指定 100 个 subject。条目仅在后台可见。每个通道最多 15 个互异的系统和架构组合。
 - POST `simulate` 时在拉取请求正文中追加 `revision`、测试用的 `deviceId` 和可选 `subject`。模拟只返回草稿命中结果，不改变线上内容。POST `publish` 或 `rollback` 时只传 `{"revision":"…"}`。发布成功后返回新版本、时间、操作人和回滚来源版本。回滚保留草稿。
 - 发布快照和实际返回给安装实例的决策分别签名。客户端无法从决策中获取规则、内测名单或其他平台的安装包。管理审计只记录操作、目标和标识，不写入私钥、内测名单、模拟输入或更新说明。
+
+## 桌面公告
+
+仅用于名称为 desktop、环境为空的 client 项目。管理端使用数据库中的项目 ID，客户端用 desktop 和安装标识。管理与投递均禁止记录正文、账号名单、回执凭据或登录凭据。
+
+- 管理员 `GET /admin/notices` 按编号倒序返回 items、more 和每条的 shown、confirmed 安装数。每页 50 条，下一页用末条 id 作为 before。时间均为 Unix 毫秒。撤回优先于按时间判断的状态。
+- 管理员 `POST /admin/notices` 限 32 KiB。新建传 action=save 和 draft，更新及后续操作须传 id、revision，冲突返回 409。操作与脱敏审计同事务。
+- draft 包含 title（120 字）、body（4000 字）、startsAt（0 表示立即）、endsAt 和 scope。all 不带 rule，targeted 使用灰度规则的 percent、os、minVersion、maxVersion、subjects，按交集匹配。比例 1 至 100，须至少一项实际限制，明确给出的名单不可为空。
+- publish 锁定草稿，全量另须 confirmAll=true。test 只用指定 subject 生成独立的 15 分钟公告。两者缺签名密钥时返回 503，含账号条件还要求已配置遥测身份校验。同项目任意时刻含试发最多 20 条，含起点不含终点，超额返回 409。revoke 停止后续下发，已显示内容无法收回。
+- 客户端 `POST /api/v1/notices` 复用灰度请求，必须带随机 nonce。仅凭符合遥测要求的访问令牌验出的 sub 匹配账号。工号归属不参与。无凭据只匹配非账号范围，401、403 禁止匿名重试。
+- 无命中返回 204。有命中返回 200，按灰度方式核验 kid、签名、项目、安装与请求摘要，另核验 purpose=notices。签名最多有效 15 分钟，允许签发时间领先本机 60 秒。items 以生效、发布、编号降序返回，不附名单。
+- 客户端 `POST /api/v1/notices/receipt` 不传登录凭据，传 id、receipt、event（shown 或 confirmed）。凭据绑定项目、公告、安装，签发后 24 小时内可补报。按安装去重，确认含展示。到期或撤回 30 天后归档汇总并删除明细。
+- 两个客户端接口各限 4 KiB。每分钟查询按项目 600、来源 60 限流，回执分别为 1200 和 120。统计仅代表回报安装数，持续前台期间可能错过公告。
 
 ## 管理台接口
 

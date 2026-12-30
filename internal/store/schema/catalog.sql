@@ -168,3 +168,29 @@ CREATE TABLE IF NOT EXISTS org_usage_daily(
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS org_usage_daily_query ON org_usage_daily(project_id,day,feature,department_id);
 CREATE INDEX IF NOT EXISTS org_usage_daily_expiry ON org_usage_daily(day);
+
+CREATE TABLE IF NOT EXISTS notice(
+ id INTEGER PRIMARY KEY,
+ project_id TEXT NOT NULL REFERENCES projects(id),
+ revision INTEGER NOT NULL DEFAULT 1,
+ content TEXT NOT NULL,
+ starts INTEGER NOT NULL,
+ ends INTEGER NOT NULL,
+ published INTEGER NOT NULL DEFAULT 0,
+ actor TEXT NOT NULL DEFAULT '',
+ test INTEGER NOT NULL DEFAULT 0,
+ revoked INTEGER NOT NULL DEFAULT 0,
+ archived INTEGER NOT NULL DEFAULT 0,
+ shown INTEGER NOT NULL DEFAULT 0,
+ confirmed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS notice_page ON notice(project_id,id);
+CREATE INDEX IF NOT EXISTS notice_active ON notice(project_id,ends,starts)
+ WHERE published>0 AND revoked=0;
+
+CREATE TABLE IF NOT EXISTS notice_receipt(
+ notice_id INTEGER NOT NULL REFERENCES notice(id),
+ installation BLOB NOT NULL,
+ confirmed INTEGER NOT NULL,
+ PRIMARY KEY(notice_id,installation)
+);
