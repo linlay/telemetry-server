@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"database/sql"
 	"errors"
 	"hash/maphash"
 	"io"
@@ -9,7 +8,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
 	"sync"
 	"time"
 
@@ -85,7 +83,9 @@ func desktopBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, b
 	return data, true
 }
 
-func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, reader *sql.DB, project string, client, admin bool) {
+func (h *Hub) adminDesktopErrors(w http.ResponseWriter, r *http.Request, p Project) {
+	s := p.gateway
+	client, admin := p.Kind == "client", current(r).Project == ""
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodPut {
 		if err := http.NewCrossOriginProtection().Check(r); err != nil {
@@ -129,19 +129,24 @@ func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, rea
 		var detail *desktoperrors.Detail
 		detail, err = s.desktopErrors.Detail(r.Context(), id, q, s.reportNow(), admin && client)
 		if err == nil {
-			var refs []string
-			for _, e := range detail.Events {
-				if e.DeviceRef != "" && !slices.Contains(refs, e.DeviceRef) {
-					refs = append(refs, e.DeviceRef)
+			samples := make([]profile.Sample, len(detail.Events))
+			for i, e := range detail.Events {
+				samples[i] = profile.Sample{DeviceRef: e.DeviceRef, OccurredAt: e.OccurredAt}
+			}
+			// Embedded clients share Desktop's profile, even on deployments with opaque project IDs.
+			project := p.ID
+			if client && p.Environment == "" && (p.Name == "webclient" || p.Name == "platform") {
+				if desktop, ok := h.collector("desktop"); ok {
+					project = desktop.ID
 				}
 			}
-			if project == "webclient" || project == "platform" {
-				project = "desktop"
-			}
-			if profiles, lerr := profile.Lookup(r.Context(), reader, project, refs); lerr == nil {
-				for i := range detail.Events {
-					if snap, ok := profiles[detail.Events[i].DeviceRef]; ok {
-						detail.Events[i].OSVersion, detail.Events[i].Hardware = snap.OSVersion, snap.Hardware
+			if profiles, lerr := profile.Lookup(r.Context(), h.reader, project, samples, admin && client); lerr == nil {
+				for i, snap := range profiles {
+					event := &detail.Events[i]
+					event.OSVersion, event.Hardware = snap.OSVersion, snap.Hardware
+					if admin || project == p.ID {
+						event.DeviceLink = &desktoperrors.DeviceLink{ProjectID: project, InstallationID: snap.InstallationID,
+							DeviceName: snap.DeviceName, UserID: snap.UserID, UserName: snap.UserName}
 					}
 				}
 			}

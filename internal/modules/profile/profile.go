@@ -258,29 +258,53 @@ func Save(ctx context.Context, db *sql.DB, project, device string, r Report, now
 	return tx.Commit()
 }
 
-func Lookup(ctx context.Context, db *sql.DB, project string, refs []string) (map[string]Snapshot, error) {
-	if len(refs) == 0 {
+type DeviceMatch struct {
+	InstallationID string
+	OSVersion      string
+	Hardware       Hardware
+
+	DeviceName, UserID, UserName string
+}
+
+type Sample struct {
+	DeviceRef  string
+	OccurredAt int64
+}
+
+func Lookup(ctx context.Context, db *sql.DB, project string, samples []Sample, admin bool) (map[int]DeviceMatch, error) {
+	if len(samples) == 0 {
 		return nil, nil
 	}
-	args := make([]any, 1, 1+len(refs))
-	args[0] = project
-	for _, r := range refs {
-		args = append(args, r)
+	args := make([]any, 0, 3*len(samples)+3)
+	for i, sample := range samples {
+		args = append(args, i, sample.DeviceRef, sample.OccurredAt)
 	}
-	rows, err := db.QueryContext(ctx, "SELECT device_ref,os_version,hardware FROM client_profile WHERE project_id=? AND device_ref IN ("+strings.Repeat("?,", len(refs)-1)+"?)", args...)
+	// A rewritten directory row cannot establish who held the subject at binding time.
+	rows, err := db.QueryContext(ctx, `WITH samples(idx,ref,at) AS (VALUES (?,?,?)`+strings.Repeat(",(?,?,?)", len(samples)-1)+`)
+ SELECT s.idx,substr(lower(hex(p.device_hash)),1,12),p.os_version,p.hardware,iif(?,p.device_name,''),
+ coalesce(u.id,''),coalesce(u.name,''),count(b.seq)
+ FROM samples s JOIN client_profile p ON p.project_id=? AND p.device_ref=s.ref AND s.ref<>''
+ LEFT JOIN installation_binding b ON ? AND b.project_id=p.project_id AND b.device_hash=p.device_hash
+ AND b.source='staffno' AND b.bound_at<=s.at AND (b.unbound_at IS NULL OR s.at<b.unbound_at)
+ LEFT JOIN org_user u ON u.sso_issuer=b.sso_issuer AND u.sso_subject=b.sso_subject
+ AND u.status='active' AND u.updated_at<=b.bound_at GROUP BY s.idx`, append(args, admin, project, admin)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]Snapshot{}
+	out := map[int]DeviceMatch{}
 	for rows.Next() {
-		var ref, hw string
-		var s Snapshot
-		if err = rows.Scan(&ref, &s.OSVersion, &hw); err != nil {
+		var index, bindings int
+		var hw string
+		var s DeviceMatch
+		if err = rows.Scan(&index, &s.InstallationID, &s.OSVersion, &hw, &s.DeviceName, &s.UserID, &s.UserName, &bindings); err != nil {
 			return nil, err
 		}
+		if bindings != 1 {
+			s.UserID, s.UserName = "", ""
+		}
 		_ = json.Unmarshal([]byte(hw), &s.Hardware)
-		out[ref] = s
+		out[index] = s
 	}
 	return out, rows.Err()
 }
