@@ -559,7 +559,8 @@ func TestDesktopStaffnoBinding(t *testing.T) {
 	post(first, 400)
 	f.hub.cfg.DesktopStaffnoBinding = true
 	post(first, 204) // no profile
-	checkDesktopResponse(t, f.request("POST", "/api/v1/profile", contract(t, "profile"), "", device), 204)
+	report := strings.Replace(contract(t, "profile"), "{", `{"deviceName":"Desk",`, 1)
+	checkDesktopResponse(t, f.request("POST", "/api/v1/profile", report, "", device), 204)
 	for _, bad := range []string{`{}`, `{"staffno":1}`, `{"staffno":"001","name":"A"}`, `{"staffno":"001","staffno":"002"}`} {
 		post(bad, 400)
 	}
@@ -575,7 +576,27 @@ func TestDesktopStaffnoBinding(t *testing.T) {
 	f.hub.cfg.SSOPublicKey = nil
 	post(first, 204)
 	post(first, 204)
+	f.now = f.now.Add(time.Millisecond)
 	post(second, 204)
+	// Late arrivals on one device, including both ends of the first binding.
+	for i := range 3 {
+		raw := strings.Replace(contract(t, "client"), "1797060720000", fmt.Sprint(f.now.UnixMilli()-int64(i)), 1)
+		raw = strings.Replace(raw, strings.Repeat("0", 31)+"1", fmt.Sprintf("%032x", i+1), 1)
+		checkDesktopResponse(t, f.request("POST", collectPath, raw, "", device), 204)
+	}
+	id := f.page(t, "").Items[0].ID
+	events := f.detail(t, id).Events
+	for i, want := range []string{"002:B", "001:A", ":"} {
+		e := events[i]
+		link := e.DeviceLink
+		if link == nil || link.UserID+":"+link.UserName != want || link.DeviceName != "Desk" || e.AuthMode != "anonymous" || e.Account != nil {
+			t.Fatalf("sample %d: %+v, link %+v", i, e, e.DeviceLink)
+		}
+	}
+	view := checkDesktopResponse(t, f.request("GET", issuesPath+"/"+id, "", "reader"), 200)
+	if !strings.Contains(view, "deviceLink") || strings.Contains(view, "deviceName") || strings.Contains(view, "userId") || strings.Contains(view, "userName") {
+		t.Fatal(view)
+	}
 	f.hub.cfg.SSOPublicKey = &key.PublicKey
 	page := checkDesktopResponse(t, f.request("GET", "/admin/profiles/devices?departmentId=D", "", "admin"), 200)
 	if !strings.Contains(page, `"userId":"002"`) || count(t, db, "SELECT count(*) FROM installation_binding WHERE source='staffno' AND unbound_at IS NOT NULL") != 1 {
@@ -586,6 +607,12 @@ func TestDesktopStaffnoBinding(t *testing.T) {
 	post("", 200, signed)
 	post(first, 204)
 	checkDesktopResponse(t, f.request("POST", "/api/v1/org/usage", usage, "", device, signed), 204)
+	if _, err := db.Exec("UPDATE org_user SET updated_at=?,name='New' WHERE id='001'", f.now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if link := f.detail(t, id).Events[1].DeviceLink; link == nil || link.UserID != "" || link.UserName != "" {
+		t.Fatal(link)
+	}
 }
 
 func TestOrganizationAndDepartmentHeatmapP1P2(t *testing.T) {

@@ -654,4 +654,22 @@ func TestDesktopErrorDeviceAssociation(t *testing.T) {
 	if len(detail.Events) != 1 || detail.Events[0].DeviceRef != ref || detail.Events[0].OSVersion != "15.2" || detail.Events[0].Hardware["cpuCores"] != float64(10) {
 		t.Fatal(detail)
 	}
+	sum := sha256.Sum256([]byte("desktop\x00" + f.sample.DeviceID))
+	link := detail.Events[0].DeviceLink
+	if link == nil || link.ProjectID != "desktop" || link.InstallationID != hex.EncodeToString(sum[:6]) {
+		t.Fatalf("unexpected Desktop device link: %+v", link)
+	}
+	// A WebClient-only viewer must not receive an identifier for the Desktop inventory.
+	if _, err := f.hub.db.Exec("INSERT INTO accounts VALUES('viewer',x'00','webclient')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.hub.db.Exec("INSERT INTO sessions VALUES(?,?,?)", hash("viewer"), "viewer", time.Now().Unix()+3600); err != nil {
+		t.Fatal(err)
+	}
+	view := checkDesktopResponse(t, f.request("GET", issuesPath+"/"+matched.Items[0].ID, "", "viewer", func(r *http.Request) {
+		r.Header.Set("X-Project-ID", "webclient")
+	}), 200)
+	if strings.Contains(view, "deviceLink") || !strings.Contains(view, ref) {
+		t.Fatal(view)
+	}
 }

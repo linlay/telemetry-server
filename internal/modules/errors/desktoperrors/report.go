@@ -54,6 +54,14 @@ type Frame struct {
 	Column int32  `json:"column"`
 }
 
+type DeviceLink struct {
+	ProjectID      string `json:"projectId"`
+	InstallationID string `json:"installationId"`
+	DeviceName     string `json:"deviceName,omitempty"`
+	UserID         string `json:"userId,omitempty"`
+	UserName       string `json:"userName,omitempty"`
+}
+
 // Event is the only projection exposed in Admin. Device IDs are input-only.
 type Event struct {
 	DeploymentMode string           `json:"deploymentMode,omitempty"`
@@ -77,6 +85,7 @@ type Event struct {
 	Frames         []Frame          `json:"frames"`
 	Breadcrumbs    []string         `json:"breadcrumbs"`
 	DeviceRef      string           `json:"deviceRef,omitempty"`
+	DeviceLink     *DeviceLink      `json:"deviceLink,omitempty"`
 	OSVersion      string           `json:"osVersion,omitempty"`
 	Hardware       profile.Hardware `json:"hardware,omitempty"`
 }

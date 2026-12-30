@@ -348,5 +348,5 @@ func (h *Hub) issues(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, v)
 		return
 	}
-	g.adminDesktopErrors(w, r, h.reader, p.ID, p.Kind == "client", u.Project == "")
+	h.adminDesktopErrors(w, r, p)
 }

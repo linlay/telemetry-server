@@ -70,7 +70,7 @@ Content-Length: 0
 
 **Desktop 配置与数据隔离**　画像和使用统计按环境分别启用。停用时清除对应待发数据，更换基址时丢弃旧目标的队列和灰度决策。排查启动后看不到设备的问题时，检查启动日志中的实际基址和 `device` 状态。当天的启动次数要到 UTC 日结束后才会随 `usage` 提交。
 
-Desktop 三个异常来源共用上报专用的安装标识，Mobile 独立生成并持久化随机安装标识。Desktop 异常队列最多保留 50 条、24 小时。入队时匿名的事件始终匿名。任务归属明确且发送时账号一致才读取当前登录凭据，退出或换号后原事件按安装标识匿名发送。
+Desktop 三个异常来源共用上报专用的安装标识，Mobile 独立生成并持久化随机安装标识。Desktop 异常队列最多保留 50 条、24 小时。入队时匿名的事件始终匿名。CuteJ 三个来源始终匿名，不读取登录凭据。其他品牌任务归属明确且发送时账号一致才读取当前登录凭据，退出或换号后原事件按安装标识匿名发送。
 
 构建时指定 `TELEMETRY_SSO_AUDIENCE`，投递时按接口检查受众与权限，仅向各自已核验的目标发送，不跟随重定向。Hub 配置 `TELEMETRY_SSO_ISSUER`、`TELEMETRY_SSO_AUDIENCE` 和 `TELEMETRY_SSO_PUBLIC_KEY`，验证 RS256 签名、`typ=at+jwt`、iss、aud、sub、iat、exp 和 scope。固定客户端复用普通登录 Access Token，不接受带 project_id 的专票。异常、反馈、灰度和设备绑定使用访问令牌时统一要求 telemetry。画像和汇总不附账号凭据。管理员可以查询账号 ID 和事件发生时上报凭据中的姓名。自定义项目保持原有项目鉴权。
 
@@ -82,7 +82,7 @@ Desktop 三个异常来源共用上报专用的安装标识，Mobile 独立生�
 
 - 客户端用上报专用的 `X-Device-ID`，不要携带凭证。受控服务使用项目令牌和 `X-Instance-ID`，仅限 `standalone_linux`。两种标识均为 32 位小写十六进制，主库只存按项目计算的摘要。
 - `deploymentMode` 允许 `desktop_bundled`、`standalone_linux`、`browser`、`mobile`，`channel` 允许 `stable`、`beta`、`canary`、`internal`。版本为三段数字，可附加如 `-beta.1` 的预发布后缀。可选 `components` 只接受四个内置项目名。
-- 仅 `desktop_bundled` 画像可带 `deviceName`。Desktop 优先使用本机配置名称，否则取主机名，不拼接系统用户名。最多 96 个字符，去掉首尾空白，排除控制字符、换行和路径分隔符。名称可能识别个人，仅在管理员的 `GET /admin/profiles/devices` 结果中返回，不作为设备标识。先升级接收端，再发布带名称的 Desktop，旧接收端会拒绝未知字段。
+- 仅 `desktop_bundled` 画像可带 `deviceName`。Desktop 优先使用本机配置名称，否则取主机名，不拼接系统用户名。最多 96 个字符，去掉首尾空白，排除控制字符、换行和路径分隔符。名称可能识别个人，仅管理员可在设备和异常详情中查看，不作为设备标识。先升级接收端，再发布带名称的 Desktop，旧接收端会拒绝未知字段。
 - `os` 允许 darwin、win32、linux、ios、android。`osVersion` 为一至四段数字，Linux 也允许如 `ubuntu-24.04` 的规范标识。`arch` 允许 arm64、x64、amd64。
 - 画像和反馈快照共用可选 `hardware`，仅含品牌、型号、CPU 型号与逻辑核数、GPU 型号、整数 GB 内存和剩余磁盘区间。型号只出现一次时归为其他，占比以该项有值的安装数为分母。反馈不接收工具列表。
 - 可选 `toolchains` 按[工具白名单](../internal/modules/profile/profile.go)发送一至四段数字版本。未安装、超时、未探测或无法规范化时省略对应字段，不接受 `none`、命令输出、路径和环境变量。浏览器及移动端不附带工具。检出率的分母是所选范围内上报过画像的安装实例数。
@@ -167,8 +167,8 @@ const enabled = decision.flags["new-work-panel"] === true
 | `PUT /admin/projects/{id}` | `enabled` 控制接收。管理员发送 `{"issueToken":true}` 首次领取服务令牌，已领取返回 409。发送 `{"rotate":true}` 轮换并立即作废原令牌。两种操作互斥，明文只在签发时返回 |
 | `GET /admin/users`、`POST /admin/users` | 列出或创建只读账号，创建时传 `username`、`password` 和 `project` 项目 ID |
 | `DELETE /admin/users/{username}` | 撤销指定只读账号和会话 |
-| `GET /admin/issues` | 支持 module、version、os、deploymentMode、host、authMode、accountRef、severity、status、eventId 及 page、pageSize，单页最多 100 项 |
-| `GET /admin/issues/{id}` | 详情及最多 20 条样本，支持相同筛选条件，不传分页参数 |
+| `GET /admin/issues` | 支持 module、version、os、deploymentMode、host、authMode、accountRef、deviceRef、severity、status、eventId 及 page、pageSize，单页最多 100 项 |
+| `GET /admin/issues/{id}` | 详情及最多 20 条样本，支持相同筛选条件，不传分页参数。用事件的 `deviceRef` 筛选同设备异常。匹配到有权查看的设备档案时，事件另含 `deviceLink.projectId` 和 `deviceLink.installationId`，用于打开设备详情。内嵌 WebClient 和 Platform 使用 Desktop 的设备档案。仅管理员可见 `deviceLink.deviceName` 和事件发生时自报关联的 `userId`、`userName`。绑定含开始、不含结束。名册在绑定后改写或没有唯一匹配时省略人员字段，不改变认证与统计 |
 | `PUT /admin/issues/{id}` | `{"status":"resolved"}`，也可设置 open、investigating。修改覆盖该问题的所有版本 |
 | `GET /admin/issues/{id}/accounts` | 管理员查看所有匹配事件的受影响账号，支持列表筛选和分页 |
 | `POST /admin/report-accounts/search` | 管理员按 `{"search":"关键词"}` 搜索当前项目账号名称或主体，最多 20 项 |
@@ -188,3 +188,5 @@ const enabled = decision.flags["new-work-panel"] === true
 | `GET /healthz` | 无需登录，检查服务和目录数据库连接 |
 
 `authMode` 取 `anonymous` 或 `authenticated`，省略表示全部。`accountRef` 为搜索结果或账号列表返回的 `ref`，仅管理员可用。两个筛选项只用于客户端项目。只读成员能查看分类和去重数量，无法读取账号字段。
+
+异常详情关联已实施。隔离库验证了同设备换人、迟到事件、名册改写与只读权限，`go test -race ./...` 和 `go vet ./...` 通过。未验证生产名册。
