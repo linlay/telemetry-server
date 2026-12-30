@@ -45,6 +45,16 @@ func (h *Hub) pullRollout(w http.ResponseWriter, r *http.Request) {
 	if account != nil {
 		subject = account.Subject
 	}
+	id, c, body, ok := clientContext(w, r, p)
+	if !ok {
+		return
+	}
+	data, err := h.rollout.Serve(p.ID, r.Header.Get("X-Project-ID"), id, subject, c, body, now)
+	rolloutResponse(w, data, err)
+}
+
+func clientContext(w http.ResponseWriter, r *http.Request, p Project) (string, rollout.Context, []byte, bool) {
+	var c rollout.Context
 	header, other := "X-Device-ID", "X-Instance-ID"
 	if p.Kind == "service" {
 		header, other = other, header
@@ -52,16 +62,15 @@ func (h *Hub) pullRollout(w http.ResponseWriter, r *http.Request) {
 	id := r.Header.Get(header)
 	body, ok := desktopBody(w, r, 4096)
 	if !ok {
-		return
+		return "", c, nil, false
 	}
-	var c rollout.Context
+
 	if len(r.Header.Values(header)) != 1 || len(r.Header.Values(other)) != 0 || !profile.ValidID.MatchString(id) ||
 		platform.ExactObject(body, rollout.Fields, &c) != nil || !c.Valid() || p.Kind == "service" && c.Mode != "standalone_linux" {
 		telemetryError(w, platform.ErrInvalidJSON)
-		return
+		return "", c, nil, false
 	}
-	data, err := h.rollout.Serve(p.ID, r.Header.Get("X-Project-ID"), id, subject, c, body, now)
-	rolloutResponse(w, data, err)
+	return id, c, body, true
 }
 
 func (h *Hub) manageRollout(w http.ResponseWriter, r *http.Request) {

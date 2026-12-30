@@ -4,12 +4,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -43,27 +40,12 @@ type Status struct {
 	PublicKey []byte    `json:"publicKey"`
 	Revision  string    `json:"revision"`
 }
-type JWK struct {
-	Kty string `json:"kty"`
-	Crv string `json:"crv"`
-	Kid string `json:"kid"`
-	X   string `json:"x"`
-}
-
-func publicJWK(pub ed25519.PublicKey) JWK {
-	return JWK{"OKP", "Ed25519", fmt.Sprintf("%x", sha256.Sum256(pub)), base64.RawURLEncoding.EncodeToString(pub)}
-}
-
 type Manager struct {
-	jwk     *JWK
+	*platform.Signer
 	archive map[string]ed25519.PublicKey
-	key     ed25519.PrivateKey
-	pub     ed25519.PublicKey
 	changes sync.Mutex
 	latest  sync.Map // project ID -> immutable *Snapshot
 }
-
-func (m *Manager) JWK() *JWK { return m.jwk }
 
 func (m *Manager) loadArchive(path string) error {
 	data, err := os.ReadFile(path)
@@ -78,42 +60,29 @@ func (m *Manager) loadArchive(path string) error {
 	}
 	m.archive = make(map[string]ed25519.PublicKey)
 	for _, raw := range set.Keys {
-		var j JWK
+		var j platform.JWK
 		if platform.ExactObject(raw, "kty crv kid x", &j) != nil {
 			return errors.New("invalid signing archive entry")
 		}
 		pub, err := base64.RawURLEncoding.DecodeString(j.X)
-		if err != nil || len(pub) != ed25519.PublicKeySize || publicJWK(pub) != j || m.archive[j.Kid] != nil {
+		if err != nil || len(pub) != ed25519.PublicKeySize || platform.PublicJWK(pub) != j || m.archive[j.Kid] != nil {
 			return errors.New("invalid or duplicate signing archive key")
 		}
 		m.archive[j.Kid] = pub
 	}
-	delete(m.archive, m.jwk.Kid)
+	delete(m.archive, m.JWK().Kid)
 	return nil
 }
 
 func New(path, archive string, db *sql.DB) (*Manager, error) {
-	m := &Manager{}
-	if path == "" {
+	signer, err := platform.LoadSigner(path)
+	if err != nil {
+		return nil, err
+	}
+	m := &Manager{Signer: signer}
+	if m.JWK() == nil {
 		return m, nil
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, errors.New("cannot read TELEMETRY_SIGNING_KEY")
-	}
-	block, rest := pem.Decode(data)
-	if block == nil || block.Type != "PRIVATE KEY" || len(rest) > 0 {
-		return nil, errors.New("expected a single PKCS8 PEM signing key")
-	}
-	raw, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	key, ok := raw.(ed25519.PrivateKey)
-	if err != nil || !ok {
-		return nil, errors.New("expected an Ed25519 signing key")
-	}
-	m.key = key
-	m.pub = key.Public().(ed25519.PublicKey)
-	jwk := publicJWK(m.pub)
-	m.jwk = &jwk
 	if archive != "" {
 		if err := m.loadArchive(archive); err != nil {
 			return nil, err
@@ -142,7 +111,7 @@ func New(path, archive string, db *sql.DB) (*Manager, error) {
 
 func (m *Manager) verified(project string, version int, payload, sig []byte) (*Snapshot, error) {
 	var s Snapshot
-	valid := ed25519.Verify(m.pub, payload, sig)
+	valid := m.Verify(payload, sig)
 	if !valid {
 		for _, pub := range m.archive {
 			if ed25519.Verify(pub, payload, sig) {
@@ -197,20 +166,19 @@ type Signed struct {
 // Sign the exact returned decision, including the caller's project alias and
 // a binding to this installation and raw request. No database access here.
 func (m *Manager) Serve(project, alias, device, subject string, c Context, body []byte, now time.Time) (Signed, error) {
-	if m.key == nil {
+	if m.JWK() == nil {
 		return Signed{}, ErrSigning
 	}
 	s := m.current(project)
 	if s == nil {
 		return Signed{}, sql.ErrNoRows
 	}
-	sum := sha256.Sum256([]byte(device + "\x00" + string(body)))
-	d := Decision{m.jwk.Kid, alias, s.Version, now.UnixMilli(), now.Add(15 * time.Minute).UnixMilli(), hex.EncodeToString(sum[:]), s.Evaluate(project, device, subject, c)}
+	d := Decision{m.JWK().Kid, alias, s.Version, now.UnixMilli(), now.Add(15 * time.Minute).UnixMilli(), platform.RequestHash(device, body), s.Evaluate(project, device, subject, c)}
 	payload, err := json.Marshal(d)
 	if err != nil {
 		return Signed{}, err
 	}
-	return Signed{d, payload, ed25519.Sign(m.key, payload)}, nil
+	return Signed{d, payload, m.Sign(payload)}, nil
 }
 
 func readItems[T any](tx *sql.Tx, query, project string) ([]T, error) {
@@ -248,7 +216,7 @@ func revision(d Draft, version int) string {
 func (m *Manager) Status(ctx context.Context, db *sql.DB, project string) (Status, error) {
 	m.changes.Lock()
 	defer m.changes.Unlock()
-	s := Status{PublicKey: m.pub, Current: m.current(project), History: []Entry{}}
+	s := Status{PublicKey: m.PublicKey(), Current: m.current(project), History: []Entry{}}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return s, err
@@ -282,7 +250,7 @@ func latestVersion(history []Entry) int {
 // A publication checks the revision previewed by the administrator. A rollback
 // creates a new version from the preceding signed snapshot, keeping drafts intact.
 func (m *Manager) Publish(ctx context.Context, db *sql.DB, project, actor, expected string, rollback bool) (Entry, error) {
-	if m.key == nil {
+	if m.JWK() == nil {
 		return Entry{}, ErrSigning
 	}
 	m.changes.Lock()
@@ -328,7 +296,7 @@ func (m *Manager) Publish(ctx context.Context, db *sql.DB, project, actor, expec
 	if len(data) > 256<<10 {
 		return entry, platform.ErrInvalidJSON
 	}
-	_, err = tx.Exec("INSERT INTO rollout_snapshot(project_id,version,created_at,actor,restored_from,payload,signature) VALUES(?,?,?,?,?,?,?)", project, entry.Version, entry.At, actor, entry.Restored, data, ed25519.Sign(m.key, data))
+	_, err = tx.Exec("INSERT INTO rollout_snapshot(project_id,version,created_at,actor,restored_from,payload,signature) VALUES(?,?,?,?,?,?,?)", project, entry.Version, entry.At, actor, entry.Restored, data, m.Sign(data))
 	if err != nil {
 		return entry, err
 	}
@@ -415,5 +383,3 @@ func (m *Manager) Edit(ctx context.Context, db *sql.DB, project, actor, kind, ke
 	}
 	return tx.Commit()
 }
-
-func (m *Manager) PublicKey() []byte { return append([]byte(nil), m.pub...) }

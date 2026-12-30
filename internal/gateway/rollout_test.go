@@ -21,6 +21,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/linlay/error-hub-server/internal/modules/rollout"
+	"github.com/linlay/error-hub-server/internal/platform"
 )
 
 func signingKey(t *testing.T) (string, ed25519.PublicKey) {
@@ -85,7 +86,7 @@ func TestRolloutLifecycle(t *testing.T) {
 	}
 	var exported struct {
 		PublicKey []byte
-		JWK       rollout.JWK
+		JWK       platform.JWK
 	}
 	if json.Unmarshal([]byte(getKey()), &exported) != nil || !pub.Equal(ed25519.PublicKey(exported.PublicKey)) || exported.JWK != expectedJWK(pub) {
 		t.Fatal(exported)
@@ -234,8 +235,8 @@ func TestRolloutLifecycle(t *testing.T) {
 	}
 }
 
-func expectedJWK(pub ed25519.PublicKey) rollout.JWK {
-	return rollout.JWK{Kty: "OKP", Crv: "Ed25519", Kid: fmt.Sprintf("%x", sha256.Sum256(pub)), X: base64.RawURLEncoding.EncodeToString(pub)}
+func expectedJWK(pub ed25519.PublicKey) platform.JWK {
+	return platform.JWK{Kty: "OKP", Crv: "Ed25519", Kid: fmt.Sprintf("%x", sha256.Sum256(pub)), X: base64.RawURLEncoding.EncodeToString(pub)}
 }
 
 func TestRolloutQuality(t *testing.T) {

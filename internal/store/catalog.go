@@ -133,5 +133,21 @@ func CleanCatalog(ctx context.Context, db *sql.DB, now time.Time) error {
 			return err
 		}
 	}
-	return nil
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`UPDATE notice SET archived=1,
+ shown=(SELECT count(*) FROM notice_receipt WHERE notice_id=notice.id),
+ confirmed=(SELECT count(*) FROM notice_receipt WHERE notice_id=notice.id AND confirmed=1)
+ WHERE archived=0 AND published>0 AND (ends<=? OR (revoked>0 AND revoked<=?))`,
+		now.AddDate(0, 0, -30).UnixMilli(), now.AddDate(0, 0, -30).UnixMilli())
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM notice_receipt WHERE notice_id IN (SELECT id FROM notice WHERE archived=1)"); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
