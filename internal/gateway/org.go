@@ -116,7 +116,7 @@ func (h *Hub) collectOrgUsage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	fixedDesktop := p.Kind == "client" && p.Environment == "" && p.Name == "desktop"
+	fixedDesktop := desktopProject(p)
 	report, err := org.ParseOrgUsage(body, fixedDesktop, now)
 	if err != nil {
 		telemetryError(w, err)

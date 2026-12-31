@@ -180,22 +180,22 @@ type Result struct {
 	Release *Release        `json:"release,omitempty"`
 }
 
-func (d Draft) Evaluate(project, device, subject string, c Context) Result {
-	matches := func(key string, rules []Rule) bool {
-		h := sha256.Sum256([]byte(project + "\x00" + key + "\x00" + device))
-		bucket := int(binary.BigEndian.Uint32(h[:4]) % 100)
-		for _, r := range rules {
-			if bucket < r.Percent && (r.Channel == "" || r.Channel == c.Channel) && (r.OS == "" || r.OS == c.OS) && (r.Mode == "" || r.Mode == c.Mode) &&
-				(r.Min == "" || compare(c.Version, r.Min) >= 0) && (r.Max == "" || compare(c.Version, r.Max) <= 0) &&
-				(len(r.Subjects) == 0 || slices.Contains(r.Subjects, subject)) {
-				return true
-			}
+func Matches(project, device, subject string, c Context, key string, rules []Rule) bool {
+	h := sha256.Sum256([]byte(project + "\x00" + key + "\x00" + device))
+	bucket := int(binary.BigEndian.Uint32(h[:4]) % 100)
+	for _, r := range rules {
+		if bucket < r.Percent && (r.Channel == "" || r.Channel == c.Channel) && (r.OS == "" || r.OS == c.OS) && (r.Mode == "" || r.Mode == c.Mode) &&
+			(r.Min == "" || compare(c.Version, r.Min) >= 0) && (r.Max == "" || compare(c.Version, r.Max) <= 0) &&
+			(len(r.Subjects) == 0 || slices.Contains(r.Subjects, subject)) {
+			return true
 		}
-		return false
 	}
+	return false
+}
+func (d Draft) Evaluate(project, device, subject string, c Context) Result {
 	out := Result{Flags: map[string]bool{}}
 	for _, f := range d.Flags {
-		out.Flags[f.Key] = f.Enabled && matches("flag:"+f.Key, f.Rules)
+		out.Flags[f.Key] = f.Enabled && Matches(project, device, subject, c, "flag:"+f.Key, f.Rules)
 	}
 	for _, ch := range d.Channels {
 		if c.Channel != ch.Channel {
@@ -203,7 +203,7 @@ func (d Draft) Evaluate(project, device, subject string, c Context) Result {
 		}
 		for _, a := range ch.Artifacts {
 			if a.OS == c.OS && a.Arch == c.Arch {
-				if enabled, configured := out.Flags["updates"]; (configured && !enabled) || compare(ch.Version, c.Version) <= 0 || !matches("channel:"+ch.Channel, ch.Rules) {
+				if enabled, configured := out.Flags["updates"]; (configured && !enabled) || compare(ch.Version, c.Version) <= 0 || !Matches(project, device, subject, c, "channel:"+ch.Channel, ch.Rules) {
 					out.Flags["updates"] = false
 					return out
 				}

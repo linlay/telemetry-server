@@ -43,6 +43,7 @@ type Config struct {
 }
 type Gateway struct {
 	desktopErrors                                                                                   *desktoperrors.Store
+	noticeLimit, receiptLimit                                                                       reportLimiter
 	reportLimit, profileLimit, feedbackLimit, usageLimit, rolloutLimit, bindingLimit, orgUsageLimit reportLimiter
 	reportNow                                                                                       func() time.Time
 	proxies                                                                                         []string
@@ -231,6 +232,8 @@ func (h *Hub) Handler() http.Handler {
 	r.Post("/api/v1/profile", h.collectProfile)
 	r.Post("/api/v1/usage", h.collectUsage)
 	r.Post("/api/v1/rollout", h.pullRollout)
+	r.Post("/api/v1/notices", h.noticeClient)
+	r.Post("/api/v1/notices/receipt", h.noticeClient)
 	r.Post("/api/v1/feedback", h.collectFeedback)
 	r.Post("/api/v1/org/binding", h.collectOrgBinding)
 	r.Delete("/api/v1/org/binding", h.collectOrgBinding)
@@ -243,6 +246,8 @@ func (h *Hub) Handler() http.Handler {
 		r.Put("/admin/auth/password", h.password)
 		r.Get("/admin/projects", h.listProjects)
 		r.Get("/admin/audit", h.audit)
+		r.Get("/admin/notices", h.manageNotices)
+		r.Post("/admin/notices", h.manageNotices)
 		r.Get("/admin/overview", h.overview)
 		r.Get("/admin/rollout/{view}", h.manageRollout)
 		r.Put("/admin/rollout/{view}", h.manageRollout)
