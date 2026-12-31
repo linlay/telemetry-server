@@ -536,14 +536,19 @@ func TestVersionQualityP1(t *testing.T) {
 	}
 }
 
-func TestDesktopStaffnoBinding(t *testing.T) {
+func TestDesktopIdentityBinding(t *testing.T) {
 	f, key := newSSOEnv(t)
+	f.enableBinding(key)
 	db, issuer := f.hub.db, f.hub.cfg.SSOIssuer
-	res, err := org.Import(t.Context(), db, "admin", issuer, "commit", "department_id,parent_id,name\nD,,Team\n",
-		"user_id,name,department_id,sso_subject,status\n001,A,D,one,active\n002,B,D,two,active\n003,C,D,three,inactive\n", f.now)
-	if err != nil || !res.Committed {
-		t.Fatal(err, res.Errors)
+	const users = "user_id,name,department_id,sso_subject,status\n1,A,D,one,active\n002,B,D,two,active\n003,C,D,three,inactive\n"
+	roster := func(csv string) {
+		t.Helper()
+		res, err := org.Import(t.Context(), db, "admin", issuer, "commit", "department_id,parent_id,name\nD,,Team\nE,,Other\n", csv, f.now)
+		if err != nil || !res.Committed {
+			t.Fatal(err, res.Errors)
+		}
 	}
+	roster(users)
 	device := func(r *http.Request) { r.Header.Set("X-Device-ID", strings.Repeat("a", 32)) }
 	signed := func(r *http.Request) {
 		r.Header.Set("Authorization", "Bearer "+mintSSOToken(t, key, f.now, "two", "B"))
@@ -555,38 +560,43 @@ func TestDesktopStaffnoBinding(t *testing.T) {
 			t.Fatal("staff number lookup leaked a result")
 		}
 	}
-	const first, second = `{"staffno":"001"}`, `{"staffno":"002"}`
-	post(first, 400)
-	f.hub.cfg.DesktopStaffnoBinding = true
-	post(first, 204) // no profile
+	bind := func(id any, want int) {
+		t.Helper()
+		raw := f.bindingToken(t, key, jwt.MapClaims{"staffno": id}, "")
+		post("", want, func(r *http.Request) { r.Header.Set("Authorization", "DesktopIdentity "+raw) })
+	}
+	post(`{"staffno":"1"}`, 400)
+	post(`{"staffno":"1"}`, 400, signed)
+	for _, id := range []any{"one", "003", "2", 1, nil} {
+		bind(id, 403)
+	}
+	bind("1", 409)
 	report := strings.Replace(contract(t, "profile"), "{", `{"deviceName":"Desk",`, 1)
 	checkDesktopResponse(t, f.request("POST", "/api/v1/profile", report, "", device), 204)
-	for _, bad := range []string{`{}`, `{"staffno":1}`, `{"staffno":"001","name":"A"}`, `{"staffno":"001","staffno":"002"}`} {
-		post(bad, 400)
-	}
-	post(first, 400, signed)
-	post(first, 400, func(r *http.Request) { r.Header.Set("Authorization", "Bearer invalid") })
-	post(first, 400, func(r *http.Request) { r.Header.Set("Cookie", "session=test") })
-	post(first, 400, func(r *http.Request) { r.Header.Set("X-Project-ID", "mobile") })
-	post(`{"staffno":"one"}`, 204) // subject is not the employee ID
-	post(`{"staffno":"003"}`, 204)
-	if count(t, db, "SELECT count(*) FROM installation_binding") != 0 {
-		t.Fatal("unexpected binding")
+	if _, err := db.Exec(`INSERT INTO installation_binding(project_id,device_hash,sso_issuer,sso_subject,source,bound_at)
+ VALUES('desktop',?,?,'one','staffno',?)`, org.DeviceDigest("desktop", strings.Repeat("a", 32)), issuer, f.now.UnixMilli()); err != nil {
+		t.Fatal(err)
 	}
 	f.hub.cfg.SSOPublicKey = nil
-	post(first, 204)
-	post(first, 204)
 	f.now = f.now.Add(time.Millisecond)
-	post(second, 204)
-	// Late arrivals on one device, including both ends of the first binding.
-	for i := range 3 {
-		raw := strings.Replace(contract(t, "client"), "1797060720000", fmt.Sprint(f.now.UnixMilli()-int64(i)), 1)
-		raw = strings.Replace(raw, strings.Repeat("0", 31)+"1", fmt.Sprintf("%032x", i+1), 1)
+	bind("1", 204)
+	bind("1", 204)
+	f.now = f.now.Add(time.Millisecond)
+	bind("002", 204)
+	bind("003", 403)
+	// Late anonymous events span the switch, the source upgrade and the pre-binding gap.
+	event := func(seq int, at int64) {
+		t.Helper()
+		raw := strings.Replace(contract(t, "client"), "1797060720000", fmt.Sprint(at), 1)
+		raw = strings.Replace(raw, strings.Repeat("0", 31)+"1", fmt.Sprintf("%032x", seq), 1)
 		checkDesktopResponse(t, f.request("POST", collectPath, raw, "", device), 204)
+	}
+	for i := range 4 {
+		event(i+1, f.now.UnixMilli()-int64(i))
 	}
 	id := f.page(t, "").Items[0].ID
 	events := f.detail(t, id).Events
-	for i, want := range []string{"002:B", "001:A", ":"} {
+	for i, want := range []string{"002:B", "1:A", "1:A", ":"} {
 		e := events[i]
 		link := e.DeviceLink
 		if link == nil || link.UserID+":"+link.UserName != want || link.DeviceName != "Desk" || e.AuthMode != "anonymous" || e.Account != nil {
@@ -604,14 +614,69 @@ func TestDesktopStaffnoBinding(t *testing.T) {
 	}
 	usage := `{"batchId":"00000000000000000000000000000011","day":"2026-12-24","deploymentMode":"desktop_bundled","version":"0.6.2","os":"win32","osVersion":"10","arch":"x64","supportedFeatures":["kanban"]}`
 	checkDesktopResponse(t, f.request("POST", "/api/v1/org/usage", usage, "", device, signed), 403)
-	post("", 200, signed)
-	post(first, 204)
-	checkDesktopResponse(t, f.request("POST", "/api/v1/org/usage", usage, "", device, signed), 204)
-	if _, err := db.Exec("UPDATE org_user SET updated_at=?,name='New' WHERE id='001'", f.now.UnixMilli()); err != nil {
-		t.Fatal(err)
+	f.now = f.now.Add(time.Second)
+	roster(users)
+	moved := strings.Replace(users, "B,D", "B,E", 1)
+	roster(moved)
+	bind("002", 204)
+	if f.detail(t, id).Events[0].DeviceLink.UserID != "002" || count(t, db, "SELECT count(*) FROM org_user_history WHERE user_id='002'") != 2 {
+		t.Fatal("department transfer lost attribution or history")
 	}
-	if link := f.detail(t, id).Events[1].DeviceLink; link == nil || link.UserID != "" || link.UserName != "" {
-		t.Fatal(link)
+	f.now = f.now.Add(time.Second)
+	roster(strings.Replace(moved, "B,E", "New,E", 1))
+	bind("003", 403)
+	if count(t, db, "SELECT count(*) FROM installation_binding") != 3 {
+		t.Fatal("failed switch or retry changed history")
+	}
+	f.now = f.now.Add(time.Second)
+	bind("002", 204)
+	bind("002", 204)
+	event(5, f.now.UnixMilli())
+	events = f.detail(t, id).Events
+	if events[0].DeviceLink.UserName != "New" || events[1].DeviceLink.UserID != "" || count(t, db, "SELECT count(*) FROM installation_binding") != 4 {
+		t.Fatal("rename did not open exactly one new interval or relabeled an old event")
+	}
+	post("", 200, signed)
+	bind("1", 403)
+	checkDesktopResponse(t, f.request("POST", "/api/v1/org/usage", usage, "", device, signed), 204)
+}
+
+func TestRosterBindingHistory(t *testing.T) {
+	for _, source := range []string{"staffno", "id_token", "sso"} {
+		t.Run(source, func(t *testing.T) {
+			f, _ := newSSOEnv(t)
+			db := f.hub.db
+			apply := func(mode, rows string, valid bool) {
+				t.Helper()
+				res, err := org.Import(t.Context(), db, "admin", "issuer", mode, "department_id,parent_id,name\nD,,Team\n",
+					"user_id,name,department_id,sso_subject,status\n"+rows, f.now)
+				if err != nil || res.Valid != valid || res.Committed != (valid && mode == "commit") ||
+					(!valid && (len(res.Errors) != 1 || res.Errors[0].Field != "sso_subject")) {
+					t.Fatal(err, res)
+				}
+			}
+			apply("commit", "1,A,D,one,active\n2,B,D,two,active", true)
+			if _, err := db.Exec(`INSERT INTO installation_binding(project_id,device_hash,sso_issuer,sso_subject,source,bound_at)
+ VALUES('desktop',x'01','issuer','one',?,1)`, source); err != nil {
+				t.Fatal(err)
+			}
+			for _, mode := range []string{"preview", "commit"} {
+				apply(mode, "1,A,D,two,active\n2,B,D,one,active", source == "sso")
+			}
+			if source == "sso" {
+				return
+			}
+			if count(t, db, "SELECT count(*) FROM org_user WHERE id='1' AND sso_subject='one'") != 1 {
+				t.Fatal("partial import")
+			}
+			if _, err := db.Exec("UPDATE installation_binding SET unbound_at=2"); err != nil {
+				t.Fatal(err)
+			}
+			apply("commit", "1,A,D,three,active", true)
+			for _, mode := range []string{"preview", "commit"} {
+				apply(mode, "2,B,D,one,active", false)
+			}
+		})
 	}
 }
 

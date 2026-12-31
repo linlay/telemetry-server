@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"crypto/rsa"
 	"crypto/subtle"
 	"net"
 	"net/http"
@@ -25,17 +26,30 @@ func validClaim(s string) bool {
 	return len(s) > 0 && len(s) <= 256 && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
-// Only signed access tokens. No key discovery from untrusted token headers.
-func (h *Hub) reporter(raw, project, scope string, now time.Time) (*desktoperrors.Account, int) {
-	if h.cfg.SSOPublicKey == nil || h.cfg.SSOIssuer == "" || h.cfg.SSOAudience == "" || len(raw) > 16384 {
-		return nil, 401
+// Both credentials use pinned RSA keys. Never discover keys from a token header.
+func verifyJWT(raw string, claims jwt.Claims, key *rsa.PublicKey, issuer, audience string, now time.Time) *jwt.Token {
+	if key == nil || issuer == "" || audience == "" || len(raw) > 16384 {
+		return nil
 	}
-	var c reportClaims
-	token, err := jwt.ParseWithClaims(raw, &c, func(*jwt.Token) (any, error) { return h.cfg.SSOPublicKey, nil },
-		jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(h.cfg.SSOIssuer), jwt.WithAudience(h.cfg.SSOAudience),
+	token, err := jwt.ParseWithClaims(raw, claims, func(*jwt.Token) (any, error) { return key, nil },
+		jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(issuer), jwt.WithAudience(audience),
 		jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithTimeFunc(func() time.Time { return now }), jwt.WithStrictDecoding())
-	if err != nil || !token.Valid || token.Header["typ"] != "at+jwt" || token.Header["crit"] != nil ||
-		!validClaim(c.Subject) || c.IssuedAt == nil || !c.ExpiresAt.After(c.IssuedAt.Time) {
+	if err != nil || !token.Valid || token.Header["crit"] != nil {
+		return nil
+	}
+	sub, _ := claims.GetSubject()
+	iat, _ := claims.GetIssuedAt()
+	exp, _ := claims.GetExpirationTime()
+	if !validClaim(sub) || iat == nil || exp == nil || !exp.After(iat.Time) {
+		return nil
+	}
+	return token
+}
+
+func (h *Hub) reporter(raw, project, scope string, now time.Time) (*desktoperrors.Account, int) {
+	var c reportClaims
+	token := verifyJWT(raw, &c, h.cfg.SSOPublicKey, h.cfg.SSOIssuer, h.cfg.SSOAudience, now)
+	if token == nil || token.Header["typ"] != "at+jwt" {
 		return nil, 401
 	}
 	if fixedClient(project) {

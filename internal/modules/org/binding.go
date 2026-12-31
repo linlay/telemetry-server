@@ -41,14 +41,22 @@ func Bind(ctx context.Context, db *sql.DB, project, deviceID, issuer, subject st
 	if err == nil && status == "inactive" {
 		return BindOutcome{}, ErrUserInactive
 	}
-	if saveErr := commitBinding(ctx, tx, project, DeviceDigest(project, deviceID), issuer, subject, "sso", now); saveErr != nil {
+	if saveErr := commitBinding(ctx, tx, project, DeviceDigest(project, deviceID), issuer, subject, "sso", 0, now); saveErr != nil {
 		return BindOutcome{}, saveErr
 	}
 	return BindOutcome{Bound: true, Matched: err == nil, UserID: userID}, nil
 }
 
-// BindStaffno records attribution only. Never reveal whether the device or employee exists.
-func BindStaffno(ctx context.Context, db *sql.DB, project, deviceID, staffno string, now time.Time) error {
+var (
+	ErrBindingDenied   = errors.New("binding not authorized")
+	ErrProfileRequired = errors.New("device profile required")
+)
+
+// BindEmployee resolves a signed employee ID to the directory's own SSO key.
+func BindEmployee(ctx context.Context, db *sql.DB, project, deviceID, id string, now time.Time) error {
+	if !IDPattern.MatchString(id) {
+		return ErrBindingDenied
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -56,31 +64,38 @@ func BindStaffno(ctx context.Context, db *sql.DB, project, deviceID, staffno str
 	defer tx.Rollback()
 	digest := DeviceDigest(project, deviceID)
 	var issuer, subject string
-	err = tx.QueryRowContext(ctx, `SELECT sso_issuer,sso_subject FROM org_user WHERE id=? AND status='active'
- AND EXISTS (SELECT 1 FROM client_profile WHERE project_id=? AND device_hash=?)`, staffno, project, digest).Scan(&issuer, &subject)
+	var updatedAt int64
+	var hasProfile bool
+	err = tx.QueryRowContext(ctx, `SELECT sso_issuer,sso_subject,updated_at,
+ EXISTS (SELECT 1 FROM client_profile WHERE project_id=? AND device_hash=?)
+ FROM org_user WHERE id=? AND status='active'`, project, digest, id).Scan(&issuer, &subject, &updatedAt, &hasProfile)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return ErrBindingDenied
 	}
 	if err != nil {
 		return err
 	}
-	return commitBinding(ctx, tx, project, digest, issuer, subject, "staffno", now)
+	if !hasProfile {
+		return ErrProfileRequired
+	}
+	return commitBinding(ctx, tx, project, digest, issuer, subject, "id_token", updatedAt, now)
 }
 
-func commitBinding(ctx context.Context, tx *sql.Tx, project string, digest []byte, issuer, subject, source string, now time.Time) error {
+func commitBinding(ctx context.Context, tx *sql.Tx, project string, digest []byte, issuer, subject, source string, updatedAt int64, now time.Time) error {
 	stamp := now.UTC().UnixMilli()
-	var activeSeq int64
+	var activeSeq, boundAt int64
 	var curIssuer, curSubject, curSource string
-	err := tx.QueryRowContext(ctx, `SELECT seq,sso_issuer,sso_subject,source FROM installation_binding
- WHERE project_id=? AND device_hash=? AND unbound_at IS NULL`, project, digest).Scan(&activeSeq, &curIssuer, &curSubject, &curSource)
+	err := tx.QueryRowContext(ctx, `SELECT seq,sso_issuer,sso_subject,source,bound_at FROM installation_binding
+ WHERE project_id=? AND device_hash=? AND unbound_at IS NULL`, project, digest).Scan(&activeSeq, &curIssuer, &curSubject, &curSource, &boundAt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if err == nil {
-		if source == "staffno" && curSource != "staffno" {
-			return nil
+		if source == "id_token" && curSource == "sso" {
+			return ErrBindingDenied
 		}
-		if source == curSource && curIssuer == issuer && curSubject == subject {
+		// A directory edit can invalidate attribution even for the same identity.
+		if source == curSource && curIssuer == issuer && curSubject == subject && boundAt >= updatedAt {
 			return nil
 		}
 		if _, err = tx.ExecContext(ctx, "UPDATE installation_binding SET unbound_at=? WHERE seq=?", stamp, activeSeq); err != nil {

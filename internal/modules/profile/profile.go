@@ -285,7 +285,7 @@ func Lookup(ctx context.Context, db *sql.DB, project string, samples []Sample, a
  coalesce(u.id,''),coalesce(u.name,''),count(b.seq)
  FROM samples s JOIN client_profile p ON p.project_id=? AND p.device_ref=s.ref AND s.ref<>''
  LEFT JOIN installation_binding b ON ? AND b.project_id=p.project_id AND b.device_hash=p.device_hash
- AND b.source='staffno' AND b.bound_at<=s.at AND (b.unbound_at IS NULL OR s.at<b.unbound_at)
+ AND b.source IN ('staffno','id_token') AND b.bound_at<=s.at AND (b.unbound_at IS NULL OR s.at<b.unbound_at)
  LEFT JOIN org_user u ON u.sso_issuer=b.sso_issuer AND u.sso_subject=b.sso_subject
  AND u.status='active' AND u.updated_at<=b.bound_at GROUP BY s.idx`, append(args, admin, project, admin)...)
 	if err != nil {

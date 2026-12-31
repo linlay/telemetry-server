@@ -50,7 +50,7 @@
 | `feedback` | `feedback` | 用户主动提交，附带环境快照需另行确认 |
 | `rollout` | `rollout` | 环境包已指定公钥地址时，检查更新可请求灰度决策 |
 
-**账号关联**　`POST /api/v1/profile` 只发送设备画像。登录、恢复或切换账号后，用同一上报设备标识发送一次绑定请求，不带查询参数。退出登录不发送解绑请求。使用访问令牌验签时请求体必须为空。
+**账号关联**　`POST /api/v1/profile` 只发送设备画像。登录、恢复或切换账号后，用同一上报设备标识发送一次绑定请求，不带查询参数。退出登录不发送解绑请求。请求体必须为空，禁止分块、重复认证头或混用身份。
 
 ```http
 POST /api/v1/org/binding HTTP/1.1
@@ -61,9 +61,13 @@ Authorization: Bearer <SSO access token>
 Content-Length: 0
 ```
 
-绑定成功返回 200。`bound=true` 表示设备已关联登录账号，`matched=true` 表示已在组织名册中找到该账号。未匹配时可稍后导入名册。重复绑定同一账号保持幂等，换号时结束之前的绑定。
+使用 Bearer 访问令牌绑定成功返回 200。`bound=true` 表示设备已关联登录账号，`matched=true` 表示已在组织名册中找到该账号。未匹配时可稍后导入名册。重复绑定同一账号保持幂等，换号时结束之前的绑定。
 
-**工号自报**　仅开启 `TELEMETRY_DESKTOP_STAFFNO_BINDING` 的部署接受固定项目 `desktop` 用同一 POST 和设备头发送 `application/json` 正文 `{"staffno":"<员工编号>"}`。禁止携带 Authorization、Cookie 或其他身份字段。只按在职员工编号精确匹配，保留前导零。已有画像且没有验签绑定时记录自报归属。合法请求统一返回 204，不透露是否命中，需在管理台核对。自报可被伪造，不能用于 `org/usage`。验签失败不得改用自报。
+**CuteJ 设备归属**　仅固定项目 `desktop` 的绑定 POST 可将上例认证头换成 `Authorization: DesktopIdentity <id_token>`。按已核验的登录格式检查 RS256、公钥、签发方、唯一应用受众、主体、签发和过期时间，以及存在的 `nbf`、`azp`。当前格式没有 `typ`、`scope` 或 `project_id`。上线前核对登录和续期样本，若与其他票据无法区分，保持关闭。代理须原样透传认证头且不记录其值。
+
+- 从签名覆盖的指定字段取员工编号，按字符串精确匹配在职名册，保留前导零。成功或有效绑定重复提交返回 204。旧正文等非法请求返回 400，验签失败返回 401 并附 `WWW-Authenticate: DesktopIdentity`。员工不符、停用或已有 SSO 绑定返回 403，有效员工缺画像返回 409。
+- 员工详情 `bindings[].source` 保留历史 `staffno`。首次验签或换号时结束旧区间，写入 `id_token`。失败保留上次成功归属，不能据此确认实际操作者。这两种来源不授予 `org/usage` 权限。未过期令牌可在多台已上报画像的设备上使用。
+- 名册预览和提交禁止将有上述历史的登录标识换给其他工号，原归属无法确认时也拒绝复用。原样重导和仅调岗保留身份时间，调岗仍写部门历史。更名后旧异常不显示员工，下次验签成功才开启新区间并恢复新异常的员工关联。
 
 **核对网关**　一个域名即可提供全部五项能力。使用组织绑定时，除五个主接口外，反向代理还需转发同域的 `POST /api/v1/org/binding`，保留原始 Host 和 Authorization。健康检查 `GET /healthz` 仅验证服务和数据库连通性。若画像可达而绑定返回 HTML 403，先核对网关的路径和方法限制。若返回 JSON 错误 `Host not allowed`，核对 `TELEMETRY_ALLOWED_HOSTS`。
 
@@ -154,7 +158,7 @@ const enabled = decision.flags["new-work-panel"] === true
 | `GET /admin/users`、`POST /admin/users` | 列出或创建只读账号，创建时传 `username`、`password` 和 `project` 项目 ID |
 | `DELETE /admin/users/{username}` | 撤销指定只读账号和会话 |
 | `GET /admin/issues` | 支持 module、version、os、deploymentMode、host、authMode、accountRef、deviceRef、severity、status、eventId 及 page、pageSize，单页最多 100 项 |
-| `GET /admin/issues/{id}` | 详情及最多 20 条样本，支持相同筛选条件，不传分页参数。用事件的 `deviceRef` 筛选同设备异常。匹配到有权查看的设备档案时，事件另含 `deviceLink.projectId` 和 `deviceLink.installationId`，用于打开设备详情。内嵌 WebClient 和 Platform 使用 Desktop 的设备档案。仅管理员可见 `deviceLink.deviceName` 和事件发生时自报关联的 `userId`、`userName`。绑定含开始、不含结束。名册在绑定后改写或没有唯一匹配时省略人员字段，不改变认证与统计 |
+| `GET /admin/issues/{id}` | 详情及最多 20 条样本，支持相同筛选条件，不传分页参数。用事件的 `deviceRef` 筛选同设备异常。匹配到有权查看的设备档案时，事件另含 `deviceLink.projectId` 和 `deviceLink.installationId`，用于打开设备详情。内嵌 WebClient 和 Platform 使用 Desktop 的设备档案。仅管理员可见 `deviceLink.deviceName` 和事件发生时由历史自报或 ID Token 关联的 `userId`、`userName`。绑定含开始、不含结束。名册身份在绑定后改写或没有唯一匹配时省略人员字段，不改变认证与统计 |
 | `PUT /admin/issues/{id}` | `{"status":"resolved"}`，也可设置 open、investigating。修改覆盖该问题的所有版本 |
 | `GET /admin/issues/{id}/accounts` | 管理员查看所有匹配事件的受影响账号，支持列表筛选和分页 |
 | `POST /admin/report-accounts/search` | 管理员按 `{"search":"关键词"}` 搜索当前项目账号名称或主体，最多 20 项 |

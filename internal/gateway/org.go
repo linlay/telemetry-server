@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/linlay/error-hub-server/internal/modules/org"
@@ -22,7 +23,8 @@ func (h *Hub) collectOrgBinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deviceID := r.Header.Get("X-Device-ID")
-	if p.Kind != "client" || r.URL.RawQuery != "" || r.URL.ForceQuery ||
+	if p.Kind != "client" || r.ContentLength != 0 || len(r.Header.Values("Authorization")) > 1 ||
+		strings.Contains(r.Header.Get("Authorization"), ",") || r.URL.RawQuery != "" || r.URL.ForceQuery ||
 		len(r.Header.Values("X-Device-ID")) != 1 || len(r.Header.Values("X-Instance-ID")) != 0 || !profile.ValidID.MatchString(deviceID) ||
 		len(r.Header.Values("Content-Encoding")) > 0 || !validReportHeaders(r, "X-Project-Name") ||
 		len(r.Header.Values("X-Environment")) != 0 || len(r.Header.Values("X-Brand")) != 0 {
@@ -34,26 +36,25 @@ func (h *Hub) collectOrgBinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := g.reportNow()
-	if r.ContentLength != 0 {
-		if !h.cfg.DesktopStaffnoBinding || r.Method != http.MethodPost || r.Header.Get("X-Project-ID") != "desktop" ||
-			len(r.Header.Values("Authorization")) != 0 {
-			telemetryError(w, platform.ErrInvalidJSON)
+	scheme, raw, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	if r.Method == http.MethodPost && r.Header.Get("X-Project-ID") == "desktop" && strings.EqualFold(scheme, "DesktopIdentity") {
+		id, valid := h.cfg.bindingEmployee(raw, now)
+		if !valid {
+			w.Header().Set("WWW-Authenticate", "DesktopIdentity")
+			writeError(w, 401, "Invalid binding credential")
 			return
 		}
-		body, ok := desktopBody(w, r, 1024)
-		if !ok {
-			return
-		}
-		var in struct{ Staffno string }
-		if platform.ExactObject(body, "staffno", &in) != nil || !org.IDPattern.MatchString(in.Staffno) {
-			telemetryError(w, platform.ErrInvalidJSON)
-			return
-		}
-		if err := org.BindStaffno(r.Context(), h.db, p.ID, deviceID, in.Staffno, now); err != nil {
+		err := org.BindEmployee(r.Context(), h.db, p.ID, deviceID, id, now)
+		switch {
+		case errors.Is(err, org.ErrBindingDenied):
+			writeError(w, 403, "Binding not authorized")
+		case errors.Is(err, org.ErrProfileRequired):
+			writeError(w, 409, "Device profile required")
+		case err != nil:
 			storageFailure(w)
-			return
+		default:
+			w.WriteHeader(http.StatusNoContent)
 		}
-		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	account, ok := h.authorizeReport(w, r, p, "org:bind", now)

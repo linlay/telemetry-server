@@ -88,12 +88,17 @@ make build
 | `COOKIE_SECURE` | `false` | 使用 HTTPS 访问管理台时设为 `true` |
 | `TELEMETRY_ALLOWED_HOSTS` | 本机 | 所有 `/api/v1/` 请求的 Host 白名单。逗号分隔，显式端口必须一致。不配置时仅允许 localhost、127.0.0.1 和 [::1] |
 | `TRUSTED_PROXIES` | 空 | 逗号分隔的最后一跳代理 CIDR，仅信任会覆盖 `X-Real-IP` 的代理。直接访问时留空 |
-| `TELEMETRY_DESKTOP_STAFFNO_BINDING` | `false` | 仅获准的部署设为 `true` 并重建容器，允许已有画像的 Desktop 按在职员工编号自报归属。设回 `false` 并重建可停止接收。自报可伪造，只用于展示和统计，不能覆盖验签绑定或授权组织用量。 |
+| `TELEMETRY_BINDING_ID_ISSUER` | 空 | CuteJ 登录 ID Token 的签发方，与对应环境的 Desktop 构建一致 |
+| `TELEMETRY_BINDING_ID_AUDIENCE` | 空 | 该环境唯一的登录应用受众，与 Desktop 构建一致 |
+| `TELEMETRY_BINDING_ID_PUBLIC_KEY` | 空 | 只读挂载的 RSA 公钥 PEM 文件路径，至少 2048 位 |
+| `TELEMETRY_BINDING_EMPLOYEE_CLAIM` | 空 | 在验签后的顶层字符串字段中取员工编号，本部署填 `staffno` |
 | `TELEMETRY_SSO_ISSUER` | 空 | 受信任的签发者，须与令牌中的 `iss` 完全一致 |
 | `TELEMETRY_SSO_AUDIENCE` | 空 | SSO Access Token 中允许此部署使用的受众 |
 | `TELEMETRY_SSO_PUBLIC_KEY` | 空 | RSA 公钥 PEM 文件路径，至少 2048 位。容器需只读挂载公钥 |
 | `TELEMETRY_SIGNING_ARCHIVE_JWKS` | 空 | 历史快照验签公钥集合的本地路径，换钥时只读挂载，首次部署可省略 |
 | `TELEMETRY_SIGNING_KEY` | 空 | 用于 Ed25519 签名的 PKCS#8 PEM 私钥文件路径。留空可编辑和模拟，禁止签名发布、回滚和客户端拉取 |
+
+CuteJ 绑定独立于访问令牌配置。四项缺一或公钥无效即停用。先备好新版客户端，在各环境验证登录及续期的令牌格式、代理透传和日志脱敏，再备份数据库、切换服务并推动升级。旧客户端无法新增或切换归属。停用时清除绑定配置并重建容器，保留数据卷和历史。详见[设备绑定](plans/02-api.md#desktop-接入)。
 
 服务入口为 `bin/telemetry`。部署时只读取 `TELEMETRY_*` 上报配置。Compose 端口使用 `TELEMETRY_PORT`，直接启动用 `ADDR`。
 
