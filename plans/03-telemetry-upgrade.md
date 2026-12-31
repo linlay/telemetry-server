@@ -177,7 +177,7 @@ internal/
 
 ## 四、API 与安全契约
 
-所有客户端接口延续相同安全红线：禁止 `Cookie` / `Referer` / `X-Api-Key` / 自报账号头；`application/json` 严格白名单校验；单项目独立限流；固定客户端按需复用 RS256 登录 Access Token（`typ=at+jwt`），统一要求 telemetry 权限。
+所有客户端接口延续相同安全红线：禁止 `Cookie` / `Referer` / `X-Api-Key` / 自报账号头；`application/json` 严格白名单校验；单项目独立限流；固定客户端使用 RS256 登录 Access Token（`typ=at+jwt`）时要求 telemetry 权限。CuteJ 仅在独立设备绑定请求中使用登录 ID Token，服务端验签后匹配在职员工，不授予组织用量权限。
 
 ### 4.1 客户端接口清单
 

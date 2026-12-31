@@ -408,6 +408,9 @@ func Import(ctx context.Context, db *sql.DB, actor, defaultIssuer, mode, deptsCS
 	}
 
 	type existingUser struct{ name, deptID, issuer, subject, status string }
+	sameIdentity := func(prev existingUser, u userRow) bool {
+		return prev.name == u.name && prev.issuer == u.ssoIssuer && prev.subject == u.ssoSubject && prev.status == u.status
+	}
 	existingUsers := map[string]existingUser{}
 	ssoOwner := map[string]string{}
 	uRows, err := tx.QueryContext(ctx, "SELECT id,name,department_id,sso_issuer,sso_subject,status FROM org_user")
@@ -440,6 +443,27 @@ func Import(ctx context.Context, db *sql.DB, actor, defaultIssuer, mode, deptsCS
 			delete(nextSSOOwner, prev.issuer+"\x00"+prev.subject)
 		}
 	}
+
+	// Even closed bindings are joined to today's directory by SSO key.
+	// Restore the original owner after releases. An empty owner reserves an orphaned key.
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT sso_issuer,sso_subject FROM installation_binding WHERE source IN ('staffno','id_token')`)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	for rows.Next() {
+		var issuer, subject string
+		if err = rows.Scan(&issuer, &subject); err != nil {
+			rows.Close()
+			return ImportResult{}, err
+		}
+		key := issuer + "\x00" + subject
+		nextSSOOwner[key] = ssoOwner[key]
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return ImportResult{}, err
+	}
+
 	for _, u := range users {
 		if _, ok := mergedDepts[u.departmentID]; !ok {
 			res.Errors = append(res.Errors, ImportError{
@@ -451,7 +475,7 @@ func Import(ctx context.Context, db *sql.DB, actor, defaultIssuer, mode, deptsCS
 		if owner, taken := nextSSOOwner[key]; taken && owner != u.id {
 			res.Errors = append(res.Errors, ImportError{
 				Kind: "user", Line: u.line, Field: "sso_subject",
-				Message: fmt.Sprintf("SSO identity already belongs to user %s", owner),
+				Message: "SSO identity is already assigned or reserved by device binding history",
 			})
 		} else {
 			nextSSOOwner[key] = u.id
@@ -459,7 +483,7 @@ func Import(ctx context.Context, db *sql.DB, actor, defaultIssuer, mode, deptsCS
 		prev, exists := existingUsers[u.id]
 		if !exists {
 			res.Summary.UsersAdded++
-		} else if prev.name == u.name && prev.deptID == u.departmentID && prev.issuer == u.ssoIssuer && prev.subject == u.ssoSubject && prev.status == u.status {
+		} else if sameIdentity(prev, u) && prev.deptID == u.departmentID {
 			res.Summary.UsersUnchanged++
 		} else {
 			res.Summary.UsersUpdated++
@@ -506,7 +530,14 @@ func Import(ctx context.Context, db *sql.DB, actor, defaultIssuer, mode, deptsCS
 
 	for _, u := range users {
 		prev, exists := existingUsers[u.id]
-		if _, err = tx.ExecContext(ctx, `INSERT INTO org_user(id,name,department_id,sso_issuer,sso_subject,status,updated_at) VALUES(?,?,?,?,?,?,?)
+		if exists && sameIdentity(prev, u) {
+			if prev.deptID == u.departmentID {
+				continue
+			}
+			if _, err = tx.ExecContext(ctx, "UPDATE org_user SET department_id=? WHERE id=?", u.departmentID, u.id); err != nil {
+				return ImportResult{}, err
+			}
+		} else if _, err = tx.ExecContext(ctx, `INSERT INTO org_user(id,name,department_id,sso_issuer,sso_subject,status,updated_at) VALUES(?,?,?,?,?,?,?)
  ON CONFLICT(id) DO UPDATE SET name=excluded.name,department_id=excluded.department_id,sso_issuer=excluded.sso_issuer,sso_subject=excluded.sso_subject,status=excluded.status,updated_at=excluded.updated_at`,
 			u.id, u.name, u.departmentID, u.ssoIssuer, u.ssoSubject, u.status, stamp); err != nil {
 			return ImportResult{}, err

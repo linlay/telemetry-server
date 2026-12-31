@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rsa"
 	"errors"
 	"log"
 	"net"
@@ -16,6 +17,18 @@ import (
 	"github.com/linlay/error-hub-server/internal/gateway"
 	"github.com/linlay/error-hub-server/ui"
 )
+
+func publicKey(path string) *rsa.PublicKey {
+	pem, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	key, err := jwt.ParseRSAPublicKeyFromPEM(pem)
+	if err != nil || key.N.BitLen() < 2048 {
+		return nil
+	}
+	return key
+}
 
 func main() {
 	syscall.Umask(0077)
@@ -35,22 +48,27 @@ func main() {
 	}
 	cfg.SigningArchive = os.Getenv("TELEMETRY_SIGNING_ARCHIVE_JWKS")
 	cfg.SigningKey = os.Getenv("TELEMETRY_SIGNING_KEY")
-	cfg.DesktopStaffnoBinding = os.Getenv("TELEMETRY_DESKTOP_STAFFNO_BINDING") == "true"
 	cfg.SSOIssuer = os.Getenv("TELEMETRY_SSO_ISSUER")
 	cfg.SSOAudience = os.Getenv("TELEMETRY_SSO_AUDIENCE")
 	if pemPath := os.Getenv("TELEMETRY_SSO_PUBLIC_KEY"); pemPath != "" || cfg.SSOIssuer != "" || cfg.SSOAudience != "" {
 		if cfg.SSOIssuer == "" || cfg.SSOAudience == "" || pemPath == "" {
 			log.Fatal("SSO requires issuer, audience and RSA public key file")
 		}
-		pem, err := os.ReadFile(pemPath)
-		if err != nil {
-			log.Fatal("cannot read SSO public key")
+		cfg.SSOPublicKey = publicKey(pemPath)
+		if cfg.SSOPublicKey == nil {
+			log.Fatal("cannot load SSO RSA public key")
 		}
-		key, err := jwt.ParseRSAPublicKeyFromPEM(pem)
-		if err != nil || key.N.BitLen() < 2048 {
-			log.Fatal("invalid SSO RSA public key")
+	}
+	cfg.BindingIssuer = os.Getenv("TELEMETRY_BINDING_ID_ISSUER")
+	cfg.BindingAudience = os.Getenv("TELEMETRY_BINDING_ID_AUDIENCE")
+	cfg.EmployeeClaim = os.Getenv("TELEMETRY_BINDING_EMPLOYEE_CLAIM")
+	if path := os.Getenv("TELEMETRY_BINDING_ID_PUBLIC_KEY"); path != "" || cfg.BindingIssuer != "" || cfg.BindingAudience != "" || cfg.EmployeeClaim != "" {
+		if path != "" && cfg.BindingIssuer != "" && cfg.BindingAudience != "" && cfg.EmployeeClaim != "" {
+			cfg.BindingPublicKey = publicKey(path)
 		}
-		cfg.SSOPublicKey = key
+		if cfg.BindingPublicKey == nil {
+			log.Print("DesktopIdentity disabled: incomplete configuration or invalid RSA public key")
+		}
 	}
 	for v := range strings.SplitSeq(os.Getenv("TELEMETRY_ALLOWED_HOSTS"), ",") {
 		if host := strings.TrimSpace(v); host != "" {
